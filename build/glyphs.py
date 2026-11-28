@@ -3,10 +3,10 @@
 glyph's ink coverage over a cell's 2x4 subpixels, measured from those exact
 outlines. Also prints a report comparing weights and cell geometries.
 
-Offline and rarely run; hype's build does not need it. Setup:
+Offline and rarely run; hype's build does not need it. It runs in the venv
+build/data.sh sets up (hash-pinned fontTools), e.g. by
+`build/data.sh ja --fixture` once, then:
 
-    python3 -m venv build/.venv
-    build/.venv/bin/pip install --require-hashes --no-deps -r build/requirements.txt
     build/.venv/bin/python -I build/glyphs.py
 
 The font release is downloaded once into build/fonts/ (gitignored) and must
@@ -102,14 +102,16 @@ class FlattenPen(BasePen):
         p0 = self.cur
         for i in range(1, FLATTEN_STEPS + 1):
             t = i / FLATTEN_STEPS
-            a, b, c = (1 - t) ** 2, 2 * (1 - t) * t, t * t
+            u = 1 - t
+            a, b, c = u * u, 2 * u * t, t * t
             self._lineTo((a * p0[0] + b * p1[0] + c * p2[0], a * p0[1] + b * p1[1] + c * p2[1]))
 
     def _curveToOne(self, p1, p2, p3):
         p0 = self.cur
         for i in range(1, FLATTEN_STEPS + 1):
             t = i / FLATTEN_STEPS
-            a, b, c, d = (1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t * t, t**3
+            u = 1 - t
+            a, b, c, d = u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t
             self._lineTo(
                 (
                     a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0],
@@ -531,7 +533,7 @@ def emit(path, outlines, cov, italic, italic_cov, ramp):
     )
     out.append("")
     path.write_text("\n".join(out))
-    print(f"\nwrote {path.relative_to(ROOT)} ({path.stat().st_size} bytes)")
+    print(f"\nwrote {path} ({path.stat().st_size} bytes)")
 
 
 def proof(path, outlines, wght):

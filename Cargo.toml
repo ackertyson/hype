@@ -15,7 +15,9 @@ webp = ["dep:image-webp"]
 bmp = []
 # SVG output (--svg) with glyphs from the Recursive font (SIL OFL 1.1,
 # LICENSE-Recursive.txt): adds about 450 KB, mostly outline data for five
-# weights, upright and italic.
+# weights, upright and italic. CJK text (--lang) is drawn from separately
+# installed glyph data files (Noto Sans CJK, LICENSE-Noto.txt; see
+# build/data.sh), mapped at run time, so it adds nothing here.
 svg = []
 
 [dependencies]

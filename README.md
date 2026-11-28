@@ -63,7 +63,15 @@ Run `hype help`. The help includes an exact output contract for scripts and agen
 
 ### Other capabilities
 
-- **SVG output** — With `--svg`, ASCII (including `--text`) and braille are drawn as vector art instead of text: sharp at any size, for screens or print. Glyphs are from the [Recursive](https://github.com/arrowtype/recursive) font, and glyph choice uses coverage measured from its own outlines, at five weights: from regular strokes for light tones to the heaviest for the darkest, in even steps of ink, for a much wider tonal range with smooth gradients. With `--text`, `_underscored_` words (Project Gutenberg's italics markup) are drawn in Recursive's true cursive italics; in the terminal the underscores are simply dropped. Glyphs are enlarged to fill their cells, for a wider tonal range than the font's own proportions allow. Add `--light` for ink on white paper. Convert to PNG with any SVG renderer, e.g. `resvg art.svg art.png -w 3840`.
+- **SVG output** — With `--svg`, ASCII (including `--text`) and braille are drawn as vector art instead of text: sharp at any size, for screens or print. Glyphs are from the [Recursive](https://github.com/arrowtype/recursive) font, and glyph choice uses coverage measured from its own outlines, at five weights: from regular strokes for light tones to the heaviest for the darkest, in even steps of ink, for a much wider tonal range with smooth gradients. With `--text`, `_underscored_` words (Project Gutenberg's italics markup) are drawn in Recursive's true cursive italics; in the terminal the underscores are simply dropped. Glyphs are enlarged to fill their cells, for a wider tonal range than the font's own proportions allow. Add `--light` for ink on white paper. Convert to PNG with any SVG renderer, e.g. `resvg art.svg art.png -w 3840`, or, for a PNG that exactly fills a screen (scaled to cover it, then center-cropped), `build/wallpaper.sh art.svg 3840x2160` (needs librsvg and ImageMagick).
+- **Japanese and Chinese text** — `--text` keeps full-width CJK characters, two cells each; `--vertical` sets any text top to bottom in columns from the right, as books in both languages often are. The terminal draws CJK itself. In SVG, `--lang ja` or `--lang zh` draws it from Noto Sans JP or SC glyph data (with true vertical alternates, and each character's weight chosen for its own ink), which you generate yourself for the languages you use, as it is large (Japanese 32 MB, Chinese 66 MB). From a clone of this repository, with Python 3.9 or later:
+
+  ```bash
+  cargo install --locked --path . --features svg
+  build/data.sh ja        # or zh; about 10 minutes (zh 20), fetching the font once
+  ```
+
+  hype finds the file in the clone it was built from (`build/data`). If you delete the clone, keep the file in `share/hype` beside the directory holding the `hype` binary (e.g. `~/.cargo/share/hype`), or in a directory named by `HYPE_DATA`.
 - **Light backgrounds** — Braille and ASCII assume a dark terminal. With `--light` they draw for a light one instead (a light theme, or paper): areas close to the background are left blank, the rest is drawn in the image's own colors, and thin ASCII glyphs get darker ink to match heavy ones.
 - **Alpha compositing** — Transparent regions can be composited against a configurable background color (black, white, or any RGB value). Without a background, transparency is preserved as the terminal's own background.
 - **Auto-sizing** — Output dimensions default to the terminal width with aspect ratio preserved. Width and height can also be set explicitly.
@@ -71,7 +79,7 @@ Run `hype help`. The help includes an exact output contract for scripts and agen
 
 ## License
 
-MIT (`LICENSE`). The Recursive glyph data in `src/recursive.rs`, compiled in only with the `svg` feature, is © The Recursive Project Authors under the SIL Open Font License 1.1 (`LICENSE-Recursive.txt`).
+MIT (`LICENSE`). The Recursive glyph data in `src/recursive.rs`, compiled in only with the `svg` feature, is © The Recursive Project Authors under the SIL Open Font License 1.1 (`LICENSE-Recursive.txt`). The CJK glyph data files (`noto-<lang>.bin`) are © Adobe, from Noto Sans CJK, under the SIL Open Font License 1.1 (`LICENSE-Noto.txt`, also in each file's header).
 
 ## Acknowledgements
 

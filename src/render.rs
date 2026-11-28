@@ -1,6 +1,7 @@
 use crate::color::{
     CUBE_LEVELS, alpha_blend, ansi256_rgb, color_dist, lum1000, nearest_ansi256, nearest_cube_index,
 };
+use crate::text::{Placed, Text, vertical_form};
 
 /// Pixel with RGBA.
 #[derive(Clone, Copy)]
@@ -624,80 +625,40 @@ pub(crate) fn ascii_glyph<'a, L>(sub: &[Pixel; 8], ramp: &'a [(L, [u8; 8])]) -> 
     }
 }
 
-/// The cell's color under a glyph's ink, weighting subpixels by coverage.
-/// The glyph must have some ink.
-pub(crate) fn ink_mean(sub: &[Pixel; 8], ink: &[u8; 8]) -> Rgb {
+/// The cell's color under a glyph's ink, weighting subpixels by coverage:
+/// a cell's 2×4 subpixels, or a full-width cell's 4×4. The glyph must have
+/// some ink.
+pub(crate) fn ink_mean(sub: &[Pixel], ink: &[u8]) -> Rgb {
     let w: u32 = ink.iter().map(|&c| c as u32).sum();
     let avg = |f: fn(&Pixel) -> u8| {
-        let s: u32 = (0..8).map(|i| f(&sub[i]) as u32 * ink[i] as u32).sum();
+        let s: u32 = sub
+            .iter()
+            .zip(ink)
+            .map(|(p, &c)| f(p) as u32 * c as u32)
+            .sum();
         (s / w) as u8
     };
     (avg(|p| p.r), avg(|p| p.g), avg(|p| p.b))
 }
 
-/// Marks an italic character in `prepare_text`'s output (bit 7: the text is
-/// otherwise printable ASCII).
-pub const ITALIC: u8 = 0x80;
+/// A full-width cell's 4×4 subpixels, row by row: cell `a` beside cell `b`.
+pub(crate) fn wide_cell(a: &[Pixel; 8], b: &[Pixel; 8]) -> [Pixel; 16] {
+    std::array::from_fn(|i| {
+        let (row, x) = (i / 4, i % 4);
+        if x < 2 {
+            a[row * 2 + x]
+        } else {
+            b[row * 2 + x - 2]
+        }
+    })
+}
 
-/// Text for `render_text`: whitespace runs collapse to one space (also
-/// joining the end back to the start, as the text repeats), typographic
-/// quotes, dashes and ellipses become their ASCII forms, and anything else
-/// outside printable ASCII is dropped, so every character is one column.
-/// Underscores marking italics, as in Project Gutenberg's `_word_`, are
-/// dropped and the characters between them marked `ITALIC`. None if no
-/// printable character is left.
-pub fn prepare_text(bytes: &[u8]) -> Option<Vec<u8>> {
-    let chars: Vec<char> = String::from_utf8_lossy(bytes).chars().collect();
-    let mut out = Vec::with_capacity(chars.len());
-    let (mut space, mut italic, mut newlines) = (false, false, 0);
-    let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
-    let blank = |c: Option<&char>| c.is_none_or(|c| c.is_whitespace());
-    for (i, &c) in chars.iter().enumerate() {
-        // A paragraph break ends italics, so a stray underscore cannot run
-        // on through the rest of the text.
-        if c == '\n' {
-            newlines += 1;
-            italic &= newlines < 2;
-        } else if !c.is_whitespace() {
-            newlines = 0;
-        }
-        if c == '_' {
-            // Markup opens at the start of a word and closes at the end of
-            // one; any other underscore (snake_case, a lone _) is literal.
-            let (prev, next) = (
-                i.checked_sub(1).and_then(|j| chars.get(j)),
-                chars.get(i + 1),
-            );
-            if !italic && !word(prev) && !blank(next) || italic && !blank(prev) && !word(next) {
-                italic = !italic;
-                continue;
-            }
-        }
-        let ascii: &[u8] = match c {
-            '\u{2018}' | '\u{2019}' => b"'",
-            '\u{201c}' | '\u{201d}' => b"\"",
-            '\u{2013}' | '\u{2014}' => b"-",
-            '\u{2026}' => b"...",
-            c if c.is_whitespace() => {
-                space = true;
-                continue;
-            }
-            '!'..='~' => &[c as u8],
-            _ => continue,
-        };
-        let flag = if italic { ITALIC } else { 0 };
-        if let Some(&last) = out.last().filter(|_| space) {
-            // Italic only between italic words.
-            out.push(b' ' | (flag & last));
-        }
-        space = false;
-        out.extend(ascii.iter().map(|&b| b | flag));
-    }
-    if out.is_empty() {
-        return None;
-    }
-    out.push(b' ');
-    Some(out)
+/// Mean color of all of `sub`'s subpixels.
+pub(crate) fn mean_all(sub: &[Pixel]) -> Rgb {
+    let n = sub.len() as u32;
+    let sum = |f: fn(&Pixel) -> u8| sub.iter().map(|p| f(p) as u32).sum::<u32>();
+    let q = |v: u32| ((v + n / 2) / n) as u8;
+    (q(sum(|p| p.r)), q(sum(|p| p.g)), q(sum(|p| p.b)))
 }
 
 /// Total ink of an average lowercase letter in `table`: text is shown as
@@ -724,7 +685,7 @@ const REF_INK: u32 = ref_ink(&GLYPHS);
 /// would: thin glyphs are brightened and heavy ones dimmed. Brightening stops
 /// where the largest channel reaches 255, so the hue is kept. On a light
 /// background `c` is inverted (`flatten`), so thin glyphs get darker ink.
-pub(crate) fn compensate((r, g, b): Rgb, ink: &[u8; 8], ref_ink: u32) -> Rgb {
+pub(crate) fn compensate((r, g, b): Rgb, ink: &[u8], ref_ink: u32) -> Rgb {
     let cov: u32 = ink.iter().map(|&c| c as u32).sum();
     let max = r.max(g).max(b) as u32;
     let (num, den) = if max * ref_ink > 255 * cov {
@@ -736,44 +697,74 @@ pub(crate) fn compensate((r, g, b): Rgb, ink: &[u8; 8], ref_ink: u32) -> Rgb {
     (s(r), s(g), s(b))
 }
 
-/// Render an image as the given text (from `prepare_text`): each cell that
-/// ASCII mode would not leave blank takes the next character, in reading
-/// order, colored by the image under its ink and brightness-compensated for
-/// its coverage. The text repeats if the image outlasts it.
+/// Render an image as the given text: each cell that ASCII mode would not
+/// leave blank takes the next character (`Text::place`, in the text's own
+/// direction), colored by the image under its ink and brightness-compensated
+/// for its coverage. The terminal draws italics upright, and vertical text's
+/// punctuation in its vertical presentation forms.
 pub fn render_text(
     pixels: &mut [Pixel],
     width: usize,
     height: usize,
     color_mode: ColorMode,
     backdrop: Backdrop,
-    text: &[u8],
+    text: &Text,
     out: &mut Vec<u8>,
 ) {
     flatten(pixels, backdrop);
     let mut sgr = flat_sgr(color_mode, backdrop);
-    let mut text = text.iter().copied().cycle();
+    let (cols, rows) = (width / 2, height / 4);
+    let sub = |col, row| cell(pixels, width, col, row);
+    let lit: Vec<bool> = (0..rows * cols)
+        .map(|i| ascii_glyph(&sub(i % cols, i / cols), &GLYPHS).0 != b' ')
+        .collect();
+    // What each cell shows, as laid out; None for unlit cells and the second
+    // cell of a full-width character.
+    let mut grid: Vec<Option<Placed>> = vec![None; rows * cols];
+    text.place(
+        cols,
+        rows,
+        |c, r| lit[r * cols + c],
+        |p| {
+            grid[p.row * cols + p.col] = Some(p);
+        },
+    );
 
-    let rows = height / 4;
     for row in 0..rows {
-        for col in 0..width / 2 {
-            let sub = cell(pixels, width, col, row);
-            if ascii_glyph(&sub, &GLYPHS).0 == b' ' {
+        let mut col = 0;
+        while col < cols {
+            let Some(p) = grid[row * cols + col] else {
                 out.push(b' ');
+                col += 1;
+                continue;
+            };
+            col += 1 + p.is_wide() as usize;
+            if p.is_space() {
+                out.extend_from_slice(&b"  "[..1 + p.is_wide() as usize]);
                 continue;
             }
-            // The terminal draws italics upright.
-            let ch = text.next().unwrap_or(b' ') & !ITALIC;
-            if color_mode != ColorMode::Gray && ch != b' ' {
-                // Glyphs not in the measured table get the plain cell mean,
-                // unscaled: about right for a letter, as REF_INK is.
-                let c = match GLYPHS.iter().find(|(g, _)| *g == ch) {
-                    Some((_, ink)) => compensate(ink_mean(&sub, ink), ink, REF_INK),
-                    None => mean(&sub, 0xff),
+            if color_mode != ColorMode::Gray {
+                let s = sub(p.col, row);
+                let c = if p.is_wide() {
+                    // No measured coverage: the plain mean of both cells.
+                    mean_all(&wide_cell(&s, &sub(p.col + 1, row)))
+                } else {
+                    // Glyphs not in the measured table get the plain cell
+                    // mean, unscaled: about right for a letter, as REF_INK is.
+                    match GLYPHS.iter().find(|(g, _)| *g as char == p.ch) {
+                        Some((_, ink)) => compensate(ink_mean(&s, ink), ink, REF_INK),
+                        None => mean(&s, 0xff),
+                    }
                 };
                 let k = sgr.key(c);
                 sgr.set(out, Some(k), DEFAULT);
             }
-            out.push(ch);
+            let ch = if text.is_vertical() {
+                vertical_form(p.ch)
+            } else {
+                p.ch
+            };
+            push_char(out, ch);
         }
         sgr.end_line(out);
         newline(out, row, rows);
@@ -1188,56 +1179,53 @@ mod tests {
         assert_eq!(ascii(&cells(&["......##"], white, black), 1), b"_");
     }
 
-    #[test]
-    fn prepare_text_collapses_and_maps() {
-        let t = prepare_text(
-            "  It\u{2019}s\n\n\tan \u{201c}end\u{201d}\u{2014}caf\u{e9}\u{2026} ".as_bytes(),
-        );
-        assert_eq!(t.unwrap(), b"It's an \"end\"-caf... ");
-        assert_eq!(prepare_text(b" \n\x01\t"), None);
-    }
-
-    /// `prepare_text`'s output with italic characters shown in brackets.
-    fn marked(s: &str) -> String {
-        let mut out = String::new();
-        let mut on = false;
-        for b in prepare_text(s.as_bytes()).unwrap() {
-            if (b & ITALIC != 0) != on {
-                on = !on;
-                out.push(if on { '[' } else { ']' });
-            }
-            out.push((b & !ITALIC) as char);
-        }
-        out
-    }
-
-    #[test]
-    fn prepare_text_italics() {
-        // Gutenberg markup: words and runs, beside punctuation, across lines.
-        assert_eq!(marked("so _very_ remarkable"), "so [very] remarkable ");
-        assert_eq!(marked("\"_Alice!_\" she"), "\"[Alice!]\" she ");
-        assert_eq!(marked("_two\nlines_ end"), "[two lines] end ");
-        // Literal underscores stay.
-        assert_eq!(marked("snake_case a _ b x_"), "snake_case a _ b x_ ");
-        // A stray opener ends at the paragraph.
-        assert_eq!(marked("_stray\n\nnext"), "[stray] next ");
-    }
-
-    fn text_on(
-        pixels: &[Pixel],
-        cols: usize,
-        color: ColorMode,
-        backdrop: Backdrop,
-        t: &[u8],
-    ) -> String {
+    /// A one-row image drawn with `text`.
+    fn drawn(pixels: &[Pixel], cols: usize, color: ColorMode, bd: Backdrop, text: &Text) -> String {
         let mut out = Vec::new();
         let mut p = pixels.to_vec();
-        render_text(&mut p, cols * 2, 4, color, backdrop, t, &mut out);
+        render_text(&mut p, cols * 2, 4, color, bd, text, &mut out);
         String::from_utf8(out).unwrap()
     }
 
-    fn text(pixels: &[Pixel], cols: usize, color: ColorMode, t: &[u8]) -> String {
-        text_on(pixels, cols, color, DARK, t)
+    fn text_on(pixels: &[Pixel], cols: usize, color: ColorMode, bd: Backdrop, s: &str) -> String {
+        drawn(pixels, cols, color, bd, &Text::raw(s, false))
+    }
+
+    fn text(pixels: &[Pixel], cols: usize, color: ColorMode, s: &str) -> String {
+        text_on(pixels, cols, color, DARK, s)
+    }
+
+    #[test]
+    fn vertical_text_runs_from_the_right_in_vertical_forms() {
+        let white = px(255, 255, 255, 255);
+        let img = cells(&["########"; 6], white, CLEAR);
+        // One row: squares from the right, so the text reads right to left;
+        // 「」 and 、 in their vertical presentation forms.
+        let t = Text::raw("「一、」", true);
+        assert_eq!(drawn(&img, 6, ColorMode::Gray, DARK, &t), "︑一﹁");
+    }
+
+    #[test]
+    fn text_puts_wide_characters_in_two_lit_cells() {
+        let white = px(255, 255, 255, 255);
+        let black = px(0, 0, 0, 255);
+        let (lit, dark) = ("########", "........");
+        // 親 takes two cells, a one; then the joining space, and at the row's
+        // last cell 親 has no room, so the cell is a space.
+        let img = cells(&[lit; 5], white, black);
+        assert_eq!(text(&img, 5, ColorMode::Gray, "親a "), "親a  ");
+        // A lit cell beside a dark one can't take it either; the text waits.
+        let img = cells(&[lit, dark, lit, lit], white, black);
+        assert_eq!(text(&img, 4, ColorMode::Gray, "親"), "  親");
+        // A full-width space is two plain spaces.
+        let img = cells(&[lit; 6], white, black);
+        assert_eq!(text(&img, 6, ColorMode::Gray, "一\u{3000}二"), "一  二");
+        // In color, the two cells' mean.
+        let img = cells(&[lit, lit], px(100, 0, 200, 255), black);
+        assert_eq!(
+            text(&img, 2, ColorMode::True, "親"),
+            "\x1b[38;2;100;0;200m親\x1b[0m"
+        );
     }
 
     #[test]
@@ -1245,8 +1233,8 @@ mod tests {
         // On paper a thin glyph needs darker ink than a heavy one to read as
         // the same gray, and a black cell is capped at black.
         let gray = cells(&["########"], px(100, 100, 100, 255), CLEAR);
-        let thin = text_on(&gray, 1, ColorMode::True, LIGHT, b"i");
-        let heavy = text_on(&gray, 1, ColorMode::True, LIGHT, b"@");
+        let thin = text_on(&gray, 1, ColorMode::True, LIGHT, "i");
+        let heavy = text_on(&gray, 1, ColorMode::True, LIGHT, "@");
         let level = |s: &str| s[7..].split(';').next().unwrap().parse::<u32>().unwrap();
         assert!(
             level(&thin) < 100 && level(&heavy) > 100,
@@ -1255,7 +1243,7 @@ mod tests {
 
         let black = cells(&["########"], px(0, 0, 0, 255), CLEAR);
         assert_eq!(
-            text_on(&black, 1, ColorMode::True, LIGHT, b"."),
+            text_on(&black, 1, ColorMode::True, LIGHT, "."),
             "\x1b[38;2;0;0;0m.\x1b[0m"
         );
     }
@@ -1268,7 +1256,7 @@ mod tests {
         let dark = "........";
         let img = cells(&[lit, dark, lit, lit, dark, lit], white, black);
         // Lit cells take a, b, the joining space, then the text repeats.
-        assert_eq!(text(&img, 6, ColorMode::Gray, b"ab "), "a b  a");
+        assert_eq!(text(&img, 6, ColorMode::Gray, "ab "), "a b  a");
     }
 
     #[test]
@@ -1276,8 +1264,8 @@ mod tests {
         // On the same gray, a thin glyph is drawn brighter than a heavy one,
         // and a bright cell is capped at full white rather than wrapping.
         let gray = cells(&["########"], px(100, 100, 100, 255), px(0, 0, 0, 255));
-        let thin = text(&gray, 1, ColorMode::True, b"i");
-        let heavy = text(&gray, 1, ColorMode::True, b"@");
+        let thin = text(&gray, 1, ColorMode::True, "i");
+        let heavy = text(&gray, 1, ColorMode::True, "@");
         let level = |s: &str| s[7..].split(';').next().unwrap().parse::<u32>().unwrap();
         assert!(
             level(&thin) > 100 && level(&heavy) < 100,
@@ -1286,7 +1274,7 @@ mod tests {
 
         let white = cells(&["########"], px(255, 255, 255, 255), px(0, 0, 0, 255));
         assert_eq!(
-            text(&white, 1, ColorMode::True, b"."),
+            text(&white, 1, ColorMode::True, "."),
             "\x1b[38;2;255;255;255m.\x1b[0m"
         );
     }

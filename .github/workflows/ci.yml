@@ -42,6 +42,7 @@ jobs:
             cargo clippy --locked --all-targets --no-default-features --features "$f" -- -D warnings
           done
 
+      # CJK glyph data tests use the committed fixture (src/testdata).
       - name: Test
         run: cargo test --locked --all-features
 

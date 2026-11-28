@@ -8,6 +8,8 @@
 )))]
 compile_error!("enable at least one image format feature (png, jpeg, gif, webp, bmp)");
 
+#[cfg(feature = "svg")]
+mod cjk;
 mod color;
 mod decode;
 #[cfg(feature = "svg")]
@@ -17,6 +19,7 @@ mod resize;
 #[cfg(feature = "svg")]
 mod svg;
 mod term;
+mod text;
 
 use render::{ColorMode, Dither};
 use std::io::Write;
@@ -27,13 +30,7 @@ const LOGO: &[u8] = include_bytes!("../banana.png");
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let opts = match parse_args(&args, detect_color_support()) {
-        Ok(o) => o,
-        Err(e) => {
-            eprintln!("hype: {e}");
-            process::exit(1);
-        }
-    };
+    let opts = parse_args(&args, detect_color_support()).unwrap_or_else(|e| fail(&e));
 
     if opts.help {
         print_help(opts.color, opts.light);
@@ -43,115 +40,154 @@ fn main() {
         emit(format!("hype {VERSION}\n").as_bytes());
         return;
     }
-
-    let Some((base, layers)) = opts.images.split_first() else {
-        eprintln!("hype: no image specified (use -h for help)");
-        process::exit(1);
-    };
-
-    let text = opts.text.as_ref().map(|path| {
-        let fail = |e: String| -> ! {
-            eprintln!("hype: {e}");
-            process::exit(1);
-        };
-        let (bytes, name) = if path == "-" {
-            // Waiting on keyboard input would look like a hang.
-            if term::is_tty(0) {
-                fail(
-                    "--text reads stdin, but stdin is a terminal (pipe text in, or give a file)"
-                        .into(),
-                );
-            }
-            let mut bytes = Vec::new();
-            if let Err(e) = std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes) {
-                fail(format!("cannot read stdin: {e}"));
-            }
-            (bytes, "stdin".to_string())
-        } else {
-            let bytes =
-                std::fs::read(path).unwrap_or_else(|e| fail(format!("cannot read '{path}': {e}")));
-            (bytes, format!("'{path}'"))
-        };
-        render::prepare_text(&bytes)
-            .unwrap_or_else(|| fail(format!("{name} has no printable text")))
-    });
-
-    let term_width = term::width().unwrap_or(80);
-    let mut img = open(base, |img_w, img_h| {
-        target_size(opts.width, opts.height, term_width, img_w, img_h)
-    });
-    let (w, h) = (img.width, img.height);
-    // Each further layer is fit inside the canvas, centered, and composited
-    // over it in order.
-    for path in layers {
-        let layer = open(path, |img_w, img_h| fit_size(w, h, img_w, img_h));
-        let (x0, y0) = ((w - layer.width) / 2, (h - layer.height) / 2);
-        render::overlay(&mut img.pixels, w, &layer.pixels, layer.width, x0, y0);
+    if opts.images.is_empty() {
+        fail("no image specified (use -h for help)");
     }
 
-    let mut out = Vec::with_capacity(w * h * 12);
-    let bd = render::Backdrop {
-        bg: opts.bg,
-        light: opts.light,
-    };
-    if opts.svg {
-        svg_out(&mut img, &opts, bd, text.as_deref(), &mut out);
+    // Read before the image is decoded, so a bad text fails fast.
+    let text = opts.text.as_deref().map(read_text);
+    let mut out = if opts.svg {
+        svg_out(&opts, text)
     } else {
-        render_text_art(&mut img, &opts, bd, text.as_deref(), &mut out);
-    }
+        text_art(&opts, text)
+    };
     out.push(b'\n');
 
     emit(&out);
 }
 
-fn render_text_art(
-    img: &mut decode::Image,
+/// Report `msg` as hype's one-line error and exit with status 1.
+fn fail(msg: &str) -> ! {
+    eprintln!("hype: {msg}");
+    process::exit(1);
+}
+
+/// `--text`'s bytes, read from `path` (stdin for "-"), and its name for
+/// messages.
+fn read_text(path: &str) -> (Vec<u8>, String) {
+    if path != "-" {
+        let bytes =
+            std::fs::read(path).unwrap_or_else(|e| fail(&format!("cannot read '{path}': {e}")));
+        return (bytes, format!("'{path}'"));
+    }
+    // Waiting on keyboard input would look like a hang.
+    if term::is_tty(0) {
+        fail("--text reads stdin, but stdin is a terminal (pipe text in, or give a file)");
+    }
+    let mut bytes = Vec::new();
+    if let Err(e) = std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes) {
+        fail(&format!("cannot read stdin: {e}"));
+    }
+    (bytes, "stdin".to_string())
+}
+
+/// `--text` (bytes and name) prepared for drawing; `has_wide` says which
+/// full-width characters can be drawn.
+fn prepare(
     opts: &Opts,
-    bd: render::Backdrop,
-    text: Option<&[u8]>,
-    out: &mut Vec<u8>,
-) {
-    let (w, h, px) = (img.width, img.height, &mut img.pixels);
-    match opts.mode {
-        Mode::Block => render::render_block(px, w, h, opts.color, opts.dither, bd, out),
-        Mode::Braille => render::render_braille(px, w, h, opts.color, opts.threshold, bd, out),
-        Mode::Ascii => match text {
-            Some(t) => render::render_text(px, w, h, opts.color, bd, t, out),
-            None => render::render_ascii(px, w, h, opts.color, bd, out),
-        },
+    (bytes, name): (Vec<u8>, String),
+    has_wide: impl Fn(char) -> bool,
+) -> text::Text {
+    text::Text::prepare(&bytes, opts.vertical, has_wide)
+        .unwrap_or_else(|| fail(&format!("{name} has no printable text")))
+}
+
+/// The first image at its output size, with any further ones (`--layer`)
+/// each fit inside it, centered, and composited over it in order.
+fn load_image(opts: &Opts) -> decode::Image {
+    let (base, layers) = opts.images.split_first().expect("main checks for an image");
+    let term_width = term::width().unwrap_or(80);
+    let mut img = open(base, |img_w, img_h| {
+        target_size(opts.width, opts.height, term_width, img_w, img_h)
+    });
+    let (w, h) = (img.width, img.height);
+    for path in layers {
+        let layer = open(path, |img_w, img_h| fit_size(w, h, img_w, img_h));
+        let (x0, y0) = ((w - layer.width) / 2, (h - layer.height) / 2);
+        render::overlay(&mut img.pixels, w, &layer.pixels, layer.width, x0, y0);
+    }
+    img
+}
+
+fn backdrop(opts: &Opts) -> render::Backdrop {
+    render::Backdrop {
+        bg: opts.bg,
+        light: opts.light,
     }
 }
 
-#[cfg(feature = "svg")]
-fn svg_out(
-    img: &mut decode::Image,
-    opts: &Opts,
-    bd: render::Backdrop,
-    text: Option<&[u8]>,
-    out: &mut Vec<u8>,
-) {
+/// Terminal text art.
+fn text_art(opts: &Opts, text: Option<(Vec<u8>, String)>) -> Vec<u8> {
+    // A terminal draws any full-width character.
+    let text = text.map(|t| prepare(opts, t, |_| true));
+    let mut img = load_image(opts);
+    let (w, h, px) = (img.width, img.height, &mut img.pixels);
+    let (bd, mut out) = (backdrop(opts), Vec::with_capacity(w * h * 12));
     match opts.mode {
-        Mode::Braille => svg::braille(img, opts.color, opts.threshold, bd, opts.tint, out),
-        _ => svg::ascii(img, opts.color, bd, text, opts.tint, out),
+        Mode::Block => render::render_block(px, w, h, opts.color, opts.dither, bd, &mut out),
+        Mode::Braille => render::render_braille(px, w, h, opts.color, opts.threshold, bd, &mut out),
+        Mode::Ascii => match &text {
+            Some(t) => render::render_text(px, w, h, opts.color, bd, t, &mut out),
+            None => render::render_ascii(px, w, h, opts.color, bd, &mut out),
+        },
     }
+    out
+}
+
+/// `--svg`: full-width text is drawn from the `--lang` glyph data.
+#[cfg(feature = "svg")]
+fn svg_out(opts: &Opts, text: Option<(Vec<u8>, String)>) -> Vec<u8> {
+    let font = opts
+        .lang
+        .map(|lang| cjk::Font::open(lang).unwrap_or_else(|e| fail(&e)));
+    let text = text.map(|(bytes, name)| {
+        // Without glyphs, SVG would quietly draw CJK text as whatever ASCII
+        // it has (a Japanese text's ellipses, say).
+        let cjk = || {
+            String::from_utf8_lossy(&bytes)
+                .chars()
+                .any(|c| text::is_wide(c) && !c.is_whitespace())
+        };
+        if font.is_none() && cjk() {
+            fail(&format!(
+                "{name} has CJK text, which --svg draws only with --lang (ja, zh)"
+            ));
+        }
+        prepare(opts, (bytes, name), |c| {
+            font.as_ref().is_some_and(|f| f.has(c))
+        })
+    });
+    let mut img = load_image(opts);
+    let (bd, mut out) = (backdrop(opts), Vec::new());
+    match opts.mode {
+        Mode::Braille => svg::braille(
+            &mut img,
+            opts.color,
+            opts.threshold,
+            bd,
+            opts.tint,
+            &mut out,
+        ),
+        _ => svg::ascii(
+            &mut img,
+            opts.color,
+            bd,
+            text.as_ref(),
+            font.as_ref(),
+            opts.tint,
+            &mut out,
+        ),
+    }
+    out
 }
 
 #[cfg(not(feature = "svg"))]
-fn svg_out(
-    _: &mut decode::Image,
-    _: &Opts,
-    _: render::Backdrop,
-    _: Option<&[u8]>,
-    _: &mut Vec<u8>,
-) {
+fn svg_out(_: &Opts, _: Option<(Vec<u8>, String)>) -> Vec<u8> {
     unreachable!("parse_args rejects --svg without the svg feature");
 }
 
 fn open(path: &str, size: impl Fn(usize, usize) -> (usize, usize)) -> decode::Image {
-    decode::load(path, size).unwrap_or_else(|e| {
-        eprintln!("hype: cannot open '{path}': {e}");
-        process::exit(1);
-    })
+    decode::load(path, size).unwrap_or_else(|e| fail(&format!("cannot open '{path}': {e}")))
 }
 
 /// Resampled pixel dimensions: every mode samples each character cell as
@@ -196,6 +232,14 @@ enum Mode {
     Ascii,
 }
 
+/// `--lang`: whose glyph data `--svg` draws full-width text from. Never
+/// guessed from the text.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Lang {
+    Ja,
+    Zh,
+}
+
 struct Opts {
     images: Vec<String>,
     layer: bool,
@@ -208,7 +252,10 @@ struct Opts {
     bg: Option<(u8, u8, u8)>,
     light: bool,
     text: Option<String>,
+    /// `--vertical`: text set in columns.
+    vertical: bool,
     svg: bool,
+    lang: Option<Lang>,
     /// `--tint` strength, percent of the ink (0: off).
     tint: u32,
     help: bool,
@@ -240,7 +287,9 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Opts, String>
         bg: None,
         light: false,
         text: None,
+        vertical: false,
         svg: false,
+        lang: None,
         tint: 0,
         help: false,
         version: false,
@@ -301,7 +350,16 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Opts, String>
                     _ => return Err(format!("unknown color mode '{val}' (true, 256, gray)")),
                 });
             }
+            "--vertical" => opts.vertical = true,
             "--svg" => opts.svg = true,
+            "--lang" => {
+                let val = take(args, &mut i, &mut inline, "lang")?;
+                opts.lang = Some(match val {
+                    "ja" => Lang::Ja,
+                    "zh" => Lang::Zh,
+                    _ => return Err(format!("unknown language '{val}' (ja, zh)")),
+                });
+            }
             "--tint" => {
                 opts.tint = match optional(&mut inline, "tint")? {
                     Some(v) => match parse_num(v, "tint")? {
@@ -391,6 +449,13 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Opts, String>
         return Err("--tint works with --svg only".into());
     } else if let Some(c) = color {
         opts.color = c;
+    }
+    if opts.vertical && opts.text.is_none() {
+        return Err("--vertical works with --text only".into());
+    }
+    // The terminal draws full-width text itself, so only SVG needs glyphs.
+    if opts.lang.is_some() && !(opts.svg && opts.text.is_some()) {
+        return Err("--lang works with --svg --text only".into());
     }
     // Several images are only layered when asked for, so a stray argument or
     // an unexpected glob match stays an error.
@@ -503,7 +568,9 @@ $hOptions:$0
   $b-b$0, $b--bg$0 $a<COLOR>$0      Flatten transparency onto $yblack$0, $ywhite$0 or $yR,G,B$0
   $b--light$0               Draw for a light background $d(light theme, or paper)$0
   $b--text$0[=$a<FILE>$0]       Draw the image with this text $d(default: stdin; implies ascii)$0
+  $b--vertical$0            Text: top to bottom, in columns from the right
   $b--svg$0                 Vector SVG output, ascii or braille $d(default: ascii)$0
+  $b--lang$0 $a<LANG>$0         SVG text: draw CJK with $yja$0 or $yzh$0 glyph data $d(installed apart)$0
   $b--tint$0[=$a<N>$0]          SVG: tint cells to carry tone glyphs can't $d(0-100, default 50)$0
   $b-l$0, $b--layer$0           Overlay further images, in order, on the first
   $b-h$0, $b--help$0, $bhelp$0      Show this help
@@ -530,12 +597,18 @@ $hOutput contract$0 $d(for scripts and agents)$0
   - Transparency shows the terminal background unless -b is given; it is
     assumed dark, or light with --light. Braille and ascii leave areas
     near it blank (-t measures faintness from it).
-  - --text: whitespace collapsed, punctuation made ASCII, other non-ASCII
-    dropped, repeated as needed. Gutenberg _italics_ lose the underscores
-    (and are italic in --svg).
+  - --text: whitespace collapsed, punctuation made ASCII, repeated as
+    needed. Full-width CJK is kept, two columns each, over two lit cells
+    (line breaks inside it dropped). --svg draws it only with --lang,
+    from noto-<lang>.bin in $HYPE_DATA, else ../share/hype beside the
+    executable's directory; characters it lacks are dropped. Other
+    non-ASCII dropped. Gutenberg _italics_ lose the underscores (and are
+    italic in --svg). Left to right; --vertical: top to bottom in columns
+    from the right, CJK punctuation in vertical forms. Neither language
+    nor direction is ever guessed from the text.
   - --svg ({SVG}): one SVG document, then a newline. 1x2-unit
     cells, full color unless -c is given. Glyphs: Recursive (c) The
-    Recursive Project Authors, SIL OFL 1.1.
+    Recursive Project Authors; --lang: Noto Sans CJK (c) Adobe; SIL OFL.
   - Errors: one line \"hype: <message>\" on stderr, exit status 1, also for
     options with no effect (e.g. -t outside braille). A closed pipe is not.
 
@@ -553,6 +626,7 @@ $hExamples:$0
   $bhype$0 logo.png --text=chapter.txt  $d# the image drawn in a book's words$0
   $bfortune$0 | $bhype$0 logo.png --text    $d# ...or in piped text$0
   $bhype$0 photo.jpg -w 200 --svg --light > print.svg  $d# vector art to print$0
+  $bhype$0 ink.png --svg --text=sutra.txt --lang ja --vertical > scroll.svg
 ";
 
 fn print_help(color: ColorMode, light: bool) {
@@ -890,6 +964,40 @@ mod tests {
             "unexpected argument '30' (did you mean --tint=30?)",
         );
         expect_err(&["img.png", "--tint"], "--svg only");
+    }
+
+    #[test]
+    fn parse_args_vertical() {
+        let opts = parse_args(&args(&["img.png", "--text", "--vertical"]), ColorMode::True);
+        assert!(opts.unwrap().vertical);
+        let opts = parse_args(&args(&["img.png", "--text"]), ColorMode::True).unwrap();
+        assert!(!opts.vertical);
+        expect_err(&["img.png", "--vertical"], "--text only");
+        expect_err(&["img.png", "--text", "--vertical=yes"], "takes no value");
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn parse_args_lang() {
+        for (val, lang) in [("ja", Lang::Ja), ("zh", Lang::Zh)] {
+            let a = args(&["img.png", "--svg", "--text", "--lang", val]);
+            assert_eq!(parse_args(&a, ColorMode::True).unwrap().lang, Some(lang));
+            let a = args(&["img.png", "--svg", "--text", &format!("--lang={val}")]);
+            assert_eq!(parse_args(&a, ColorMode::True).unwrap().lang, Some(lang));
+        }
+        let opts = parse_args(&args(&["img.png", "--svg", "--text"]), ColorMode::True).unwrap();
+        assert_eq!(opts.lang, None);
+        expect_err(
+            &["img.png", "--svg", "--text", "--lang", "ko"],
+            "unknown language 'ko' (ja, zh)",
+        );
+        expect_err(
+            &["img.png", "--svg", "--text", "--lang"],
+            "missing value for --lang",
+        );
+        // Without effect: the terminal needs no glyph data, nor does an image.
+        expect_err(&["img.png", "--text", "--lang", "ja"], "--svg --text only");
+        expect_err(&["img.png", "--svg", "--lang", "ja"], "--svg --text only");
     }
 
     #[cfg(not(feature = "svg"))]
