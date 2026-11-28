@@ -2,9 +2,15 @@
 
 Render images as text art in your terminal, or as a detailed SVG mosaic that stays sharp at any scale (opt-in build feature).
 
-![hype logo](hype.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="hype-dark.png">
+  <img alt="hype logo" src="hype-light.png">
+</picture>
 
-![The banana image, then hype's block, braille and ASCII renderings of it at 48 columns](modes.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="modes-dark.png">
+  <img alt="The banana image, then hype's block, braille and ASCII renderings of it at 48 columns" src="modes-light.png">
+</picture>
 
 *Logo text: 歎異抄, 意訳聖典 (1923), via Japanese Wikisource.*
 
