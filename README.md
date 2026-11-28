@@ -1,10 +1,12 @@
 # hype
 
-A terminal text art generator that renders images as colored text.
+Render images as text art in your terminal, or as a detailed SVG mosaic that stays sharp at any scale (opt-in build feature).
 
-![hype banana logo](logo.jpg)
+![hype logo](hype.png)
 
-<video src="https://github.com/user-attachments/assets/20e1d190-d08c-40be-9753-c83d0ff128f8" autoplay loop muted playsinline></video>
+![The banana image, then hype's block, braille and ASCII renderings of it at 48 columns](modes.png)
+
+*Logo text: 歎異抄, 意訳聖典 (1923), via Japanese Wikisource.*
 
 ## Install
 
@@ -32,7 +34,7 @@ PNG and JPEG are built in. GIF, WebP and BMP are opt-in to keep the binary small
 cargo install --locked --path . --features gif,webp,bmp
 ```
 
-SVG output (`--svg`) is opt-in too, as it carries the Recursive font's glyph outlines, upright and italic (about 450 KB):
+SVG output (`--svg`) is opt-in too, as it carries the Recursive font's glyph outlines (about 450 KB):
 
 ```bash
 cargo install --locked --path . --features svg
@@ -40,20 +42,20 @@ cargo install --locked --path . --features svg
 
 ## Usage
 
-Run `hype help`. The help includes an exact output contract for scripts and agents; when its output is captured rather than shown on a terminal, it is plain text.
+Run `hype help`. The help includes an exact output contract for scripts and agents.
 
 ## Features
 
 ### Rendering modes
 
-- **Block** — The default and highest-fidelity mode. Each character cell is sampled as 2×4 subpixels and drawn with whichever half-block or quadrant glyph (`▀▄▌▐▘▝▖▗▚▞`…) and pair of colors best fits it, giving crisp edges and legible text in logos.
-- **Braille** — Maps each cell to a Unicode braille pattern (U+2800–U+28FF) for a dot-matrix look, in one color per cell. A dot is lit when it is brighter than the threshold and better represented by the cell's color than by the dark background, so dark details stay sharp inside bright areas.
-- **ASCII** — Printable ASCII only, for any terminal or font. Flat areas use a density ramp; along edges, characters are chosen by shape (measured from real monospace fonts) so outlines and lettering stay readable.
+- **Block** — The default and highest color-fidelity mode. Each character cell is sampled as 2×4 subpixels and drawn with whichever half-block or quadrant glyph (`▀▄▌▐▘▝▖▗▚▞`…) and pair of colors best fits it.
+- **Braille** — Maps each cell to a Unicode braille pattern (U+2800–U+28FF), in a single color per cell, but with higher edge resolution than `block` (due to smaller available characters).
+- **ASCII** — Printable ASCII only. Flat areas use a density ramp. Edge characters are chosen by shape (measured from real monospace fonts) so outlines and lettering stay readable.
 
 ### Color modes
 
 - **Truecolor (24-bit)** — Full RGB color via ANSI escape sequences. Auto-detected from the `COLORTERM` environment variable.
-- **256-color** — Maps colors to the ANSI 256-color palette (6x6x6 color cube + grayscale ramp) using perceptually-weighted nearest-match. Block mode fits cell shapes against the palette colors actually displayed. Used as the fallback when truecolor is not detected.
+- **256-color** — Maps colors to the ANSI 256-color palette (6x6x6 color cube + grayscale ramp). Block mode fits cell shapes against the palette colors actually displayed. Used as the fallback when truecolor is not detected.
 - **Grayscale** — Renders using only grayscale values.
 
 ### Dithering (256-color block mode)
@@ -63,7 +65,7 @@ Run `hype help`. The help includes an exact output contract for scripts and agen
 
 ### Other capabilities
 
-- **SVG output** — With `--svg`, ASCII (including `--text`) and braille are drawn as vector art instead of text: sharp at any size, for screens or print. Glyphs are from the [Recursive](https://github.com/arrowtype/recursive) font, and glyph choice uses coverage measured from its own outlines, at five weights: from regular strokes for light tones to the heaviest for the darkest, in even steps of ink, for a much wider tonal range with smooth gradients. With `--text`, `_underscored_` words (Project Gutenberg's italics markup) are drawn in Recursive's true cursive italics; in the terminal the underscores are simply dropped. Glyphs are enlarged to fill their cells, for a wider tonal range than the font's own proportions allow. Add `--light` for ink on white paper. Convert to PNG with any SVG renderer, e.g. `resvg art.svg art.png -w 3840`, or, for a PNG that exactly fills a screen (scaled to cover it, then center-cropped), `build/wallpaper.sh art.svg 3840x2160` (needs librsvg and ImageMagick).
+- **SVG output** — With `--svg`, ASCII (including `--text`) and braille are drawn as vector art, sharp at any size for screens or print. Glyphs are from the [Recursive](https://github.com/arrowtype/recursive) font, and glyph choice uses coverage at five weights, from regular strokes for light tones to the heaviest for bright or saturated cells. With `--text`, `_underscored_` words (Project Gutenberg's italics markup) are drawn in Recursive's true cursive italics; in the terminal the underscores are simply dropped. Glyphs are enlarged to fill their cells, for a wider tonal range than the font's own proportions allow. Add `--light` for ink on white paper. For a fullscreen background PNG that exactly fills a screen (scaled to cover it, then center-cropped), use `build/wallpaper.sh art.svg 3840x2160` with your monitor's resolution. (requires librsvg and ImageMagick).
 - **Japanese and Chinese text** — `--text` keeps full-width CJK characters, two cells each; `--vertical` sets any text top to bottom in columns from the right, as books in both languages often are. The terminal draws CJK itself. In SVG, `--lang ja` or `--lang zh` draws it from Noto Sans JP or SC glyph data (with true vertical alternates, and each character's weight chosen for its own ink), which you generate yourself for the languages you use, as it is large (Japanese 32 MB, Chinese 66 MB). From a clone of this repository, with Python 3.9 or later:
 
   ```bash
@@ -83,4 +85,4 @@ MIT (`LICENSE`). The Recursive glyph data in `src/recursive.rs`, compiled in onl
 
 ## Acknowledgements
 
-This project was written by Claude with human supervision. The first working version only took 1 hour!
+The code was written by Claude, the product design is mine.
