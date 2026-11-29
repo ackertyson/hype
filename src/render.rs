@@ -1,6 +1,4 @@
-use crate::color::{
-    CUBE_LEVELS, alpha_blend, ansi256_rgb, color_dist, lum1000, nearest_ansi256, nearest_cube_index,
-};
+use crate::color::{alpha_blend, ansi256_rgb, color_dist, lum1000, nearest_ansi256};
 use crate::text::{Placed, Text, vertical_form};
 
 /// Pixel with RGBA.
@@ -18,14 +16,6 @@ pub enum ColorMode {
     True,
     Ansi256,
     Gray,
-}
-
-/// Dither method.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Dither {
-    None,
-    FloydSteinberg,
-    Ordered,
 }
 
 /// What the output is shown over.
@@ -266,7 +256,6 @@ pub fn render_block(
     width: usize,
     height: usize,
     color_mode: ColorMode,
-    dither: Dither,
     backdrop: Backdrop,
     out: &mut Vec<u8>,
 ) {
@@ -280,9 +269,6 @@ pub fn render_block(
         if backdrop.bg.is_some() {
             p.a = 255;
         }
-    }
-    if color_mode == ColorMode::Ansi256 && dither != Dither::None {
-        return render_dithered(pixels, width, height, dither, out);
     }
 
     let mut sgr = Sgr::new(color_mode);
@@ -318,68 +304,6 @@ pub fn render_block(
                     let c = mean(&sub, ink);
                     sgr.set(out, Some(sgr.key(c)), DEFAULT);
                     push_char(out, glyph);
-                }
-            }
-        }
-        sgr.end_line(out);
-        newline(out, row, rows);
-    }
-}
-
-/// 256-color dithering works on whole pixels, so it uses plain half blocks:
-/// each 2×4 cell is averaged down to a top and bottom pixel first.
-fn render_dithered(
-    pixels: &[Pixel],
-    width: usize,
-    height: usize,
-    dither: Dither,
-    out: &mut Vec<u8>,
-) {
-    let (cols, rows) = (width / 2, height / 4);
-    let mut halves: Vec<Pixel> = (0..rows * 2)
-        .flat_map(|y| (0..cols).map(move |x| (x, y)))
-        .map(|(x, y)| {
-            let sub = cell(pixels, width, x, y / 2);
-            let half = if y % 2 == 0 { 0x0f } else { 0xf0 };
-            let (r, g, b) = mean(&sub, half);
-            let a = (0..8)
-                .filter(|i| half >> i & 1 == 1)
-                .map(|i| sub[i].a as u32)
-                .sum::<u32>()
-                / 4;
-            Pixel {
-                r,
-                g,
-                b,
-                a: a as u8,
-            }
-        })
-        .collect();
-    match dither {
-        Dither::FloydSteinberg => floyd_steinberg(&mut halves, cols, rows * 2),
-        Dither::Ordered => ordered_dither(&mut halves, cols, rows * 2),
-        Dither::None => {}
-    }
-
-    let mut sgr = Sgr::new(ColorMode::Ansi256);
-    for row in 0..rows {
-        let (top_row, bot_row) = halves[row * 2 * cols..][..cols * 2].split_at(cols);
-        for (top, bot) in top_row.iter().zip(bot_row) {
-            let t = (top.a > 127).then(|| sgr.key((top.r, top.g, top.b)));
-            let b = (bot.a > 127).then(|| sgr.key((bot.r, bot.g, bot.b)));
-            match (t, b) {
-                (Some(t), Some(b)) => two_color(out, &mut sgr, '▀', '▄', t, b),
-                (Some(t), None) => {
-                    sgr.set(out, Some(t), DEFAULT);
-                    push_char(out, '▀');
-                }
-                (None, Some(b)) => {
-                    sgr.set(out, Some(b), DEFAULT);
-                    push_char(out, '▄');
-                }
-                (None, None) => {
-                    sgr.set(out, None, DEFAULT);
-                    out.push(b' ');
                 }
             }
         }
@@ -808,84 +732,6 @@ fn over(src: Pixel, dst: Pixel) -> Pixel {
     }
 }
 
-fn floyd_steinberg(pixels: &mut [Pixel], width: usize, height: usize) {
-    let mut buf: Vec<[f32; 3]> = pixels
-        .iter()
-        .map(|p| [p.r as f32, p.g as f32, p.b as f32])
-        .collect();
-
-    for y in 0..height {
-        for x in 0..width {
-            let idx = y * width + x;
-            let old = buf[idx];
-            let q = old.map(quantize_channel);
-            (pixels[idx].r, pixels[idx].g, pixels[idx].b) = (q[0], q[1], q[2]);
-
-            let err = [
-                old[0] - q[0] as f32,
-                old[1] - q[1] as f32,
-                old[2] - q[2] as f32,
-            ];
-            let mut diffuse = |i: usize, factor: f32| {
-                for c in 0..3 {
-                    buf[i][c] += err[c] * factor;
-                }
-            };
-
-            if x + 1 < width {
-                diffuse(idx + 1, 7.0 / 16.0);
-            }
-            if y + 1 < height {
-                if x > 0 {
-                    diffuse(idx + width - 1, 3.0 / 16.0);
-                }
-                diffuse(idx + width, 5.0 / 16.0);
-                if x + 1 < width {
-                    diffuse(idx + width + 1, 1.0 / 16.0);
-                }
-            }
-        }
-    }
-}
-
-/// Quantize a float channel to the nearest 6-level cube value.
-fn quantize_channel(v: f32) -> u8 {
-    CUBE_LEVELS[nearest_cube_index(v.clamp(0.0, 255.0) as u8)]
-}
-
-const BAYER_4X4: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
-
-/// Ordered dithering between the two cube levels around each channel value:
-/// the upper one wherever the value's position between them exceeds the
-/// Bayer threshold, (b + ½)/16. The cube's steps are uneven (95, then 40),
-/// so a fixed spread added before rounding would crush shadows and hop
-/// three levels in midtones; this keeps every 4×4 tile's mean on the value.
-fn ordered_dither(pixels: &mut [Pixel], width: usize, height: usize) {
-    for y in 0..height {
-        for x in 0..width {
-            let p = &mut pixels[y * width + x];
-            let t = 2 * BAYER_4X4[y % 4][x % 4] as u32 + 1;
-            for v in [&mut p.r, &mut p.g, &mut p.b] {
-                *v = dither_channel(*v, t);
-            }
-        }
-    }
-}
-
-/// `v` dithered to a cube level, at threshold `t`/32.
-fn dither_channel(v: u8, t: u32) -> u8 {
-    let i = CUBE_LEVELS.iter().rposition(|&l| l <= v).unwrap();
-    let Some(&hi) = CUBE_LEVELS.get(i + 1) else {
-        return v;
-    };
-    let (lo, hi) = (CUBE_LEVELS[i], hi);
-    if (v - lo) as u32 * 32 > t * (hi - lo) as u32 {
-        hi
-    } else {
-        lo
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -921,15 +767,7 @@ mod tests {
     fn block_on(pixels: &[Pixel], cols: usize, backdrop: Backdrop) -> String {
         let mut out = Vec::new();
         let mut p = pixels.to_vec();
-        render_block(
-            &mut p,
-            cols * 2,
-            4,
-            ColorMode::True,
-            Dither::None,
-            backdrop,
-            &mut out,
-        );
+        render_block(&mut p, cols * 2, 4, ColorMode::True, backdrop, &mut out);
         String::from_utf8(out).unwrap()
     }
 
@@ -1052,22 +890,6 @@ mod tests {
         overlay(&mut canvas, 2, &[RED], 1, 1, 0);
         let r: Vec<u8> = canvas.iter().map(|p| p.r).collect();
         assert_eq!(r, [0, 255, 0, 0]);
-    }
-
-    #[test]
-    fn ordered_dither_keeps_tone() {
-        // Over a 4×4 tile, every value comes out as its two neighboring cube
-        // levels, averaging to the value within one 16th of their step.
-        for v in 0..=255u8 {
-            let mut tile = vec![px(v, v, v, 255); 16];
-            ordered_dither(&mut tile, 4, 4);
-            let i = CUBE_LEVELS.iter().rposition(|&l| l <= v).unwrap();
-            let (lo, hi) = (CUBE_LEVELS[i], *CUBE_LEVELS.get(i + 1).unwrap_or(&255));
-            assert!(tile.iter().all(|p| p.r == lo || p.r == hi), "{v}");
-            let mean = tile.iter().map(|p| p.r as f64).sum::<f64>() / 16.0;
-            let step = (hi - lo).max(1) as f64;
-            assert!((mean - v as f64).abs() <= step / 16.0, "{v}: {mean}");
-        }
     }
 
     fn braille_on(pixels: &[Pixel], cols: usize, backdrop: Backdrop) -> String {

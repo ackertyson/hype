@@ -4,10 +4,10 @@ pub fn lum1000(r: u8, g: u8, b: u8) -> u32 {
 }
 
 /// The 6×6×6 color cube levels.
-pub const CUBE_LEVELS: [u8; 6] = [0, 0x5f, 0x87, 0xaf, 0xd7, 0xff];
+const CUBE_LEVELS: [u8; 6] = [0, 0x5f, 0x87, 0xaf, 0xd7, 0xff];
 
 /// Snap a single channel to the nearest cube level index (0–5).
-pub fn nearest_cube_index(v: u8) -> usize {
+fn nearest_cube_index(v: u8) -> usize {
     match v {
         0..=0x2f => 0,
         0x30..=0x72 => 1,

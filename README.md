@@ -64,11 +64,6 @@ Run `hype help`. The help includes an exact output contract for scripts and agen
 - **256-color** — Maps colors to the ANSI 256-color palette (6x6x6 color cube + grayscale ramp). Block mode fits cell shapes against the palette colors actually displayed. Used as the fallback when truecolor is not detected.
 - **Grayscale** — Renders using only grayscale values.
 
-### Dithering (256-color block mode)
-
-- **Floyd-Steinberg** — Error-diffusion dithering for smooth gradients.
-- **Ordered (Bayer 4x4)** — Patterned dithering for a stylized, halftone-like look.
-
 ### Other capabilities
 
 - **SVG output** — With `--svg`, ASCII (including `--text`) and braille are drawn as vector art, sharp at any size for screens or print. Glyphs are from the [Recursive](https://github.com/arrowtype/recursive) font, and glyph choice uses coverage at five weights, from regular strokes for light tones to the heaviest for bright or saturated cells. With `--text`, `_underscored_` words (Project Gutenberg's italics markup) are drawn in Recursive's true cursive italics; in the terminal the underscores are simply dropped. Glyphs are enlarged to fill their cells, for a wider tonal range than the font's own proportions allow. Add `--light` for ink on white paper. For a fullscreen background PNG that exactly fills a screen (scaled to cover it, then center-cropped), use `build/wallpaper.sh art.svg 3840x2160` with your monitor's resolution. (requires librsvg and ImageMagick).

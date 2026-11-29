@@ -21,7 +21,7 @@ mod svg;
 mod term;
 mod text;
 
-use render::{ColorMode, Dither};
+use render::ColorMode;
 use std::io::Write;
 use std::process;
 
@@ -124,7 +124,7 @@ fn text_art(opts: &Opts, text: Option<(Vec<u8>, String)>) -> Vec<u8> {
     let (w, h, px) = (img.width, img.height, &mut img.pixels);
     let (bd, mut out) = (backdrop(opts), Vec::with_capacity(w * h * 12));
     match opts.mode {
-        Mode::Block => render::render_block(px, w, h, opts.color, opts.dither, bd, &mut out),
+        Mode::Block => render::render_block(px, w, h, opts.color, bd, &mut out),
         Mode::Braille => render::render_braille(px, w, h, opts.color, opts.threshold, bd, &mut out),
         Mode::Ascii => match &text {
             Some(t) => render::render_text(px, w, h, opts.color, bd, t, &mut out),
@@ -247,7 +247,6 @@ struct Opts {
     height: Option<usize>,
     mode: Mode,
     color: ColorMode,
-    dither: Dither,
     threshold: u8,
     bg: Option<(u8, u8, u8)>,
     light: bool,
@@ -282,7 +281,6 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Opts, String>
         height: None,
         mode: Mode::Block,
         color: default_color,
-        dither: Dither::None,
         threshold: 40,
         bg: None,
         light: false,
@@ -372,15 +370,6 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Opts, String>
                     }
                 };
             }
-            "-d" | "--dither" => {
-                let val = take(args, &mut i, &mut inline, "dither")?;
-                opts.dither = match val {
-                    "fs" => Dither::FloydSteinberg,
-                    "ordered" => Dither::Ordered,
-                    "none" => Dither::None,
-                    _ => return Err(format!("unknown dither '{val}' (fs, ordered, none)")),
-                };
-            }
             "-t" | "--threshold" => {
                 let val = take(args, &mut i, &mut inline, "threshold")?;
                 let n = parse_num::<u16>(val, "threshold")?;
@@ -424,17 +413,6 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Opts, String>
     // Options that would have no effect are errors, not silently ignored.
     if threshold_given && opts.mode != Mode::Braille {
         return Err("--threshold works in braille mode only".into());
-    }
-    if opts.dither != Dither::None {
-        if opts.mode != Mode::Block {
-            return Err("--dither works in block mode only".into());
-        }
-        // Dithering is 256-color only, so asking for it selects 256 colors,
-        // whatever the terminal: the same command works everywhere.
-        match color.get_or_insert(ColorMode::Ansi256) {
-            ColorMode::Ansi256 => {}
-            _ => return Err("--dither works with -c 256 only".into()),
-        }
     }
     if opts.svg {
         if !cfg!(feature = "svg") {
@@ -563,7 +541,6 @@ $hOptions:$0
   $b-H$0, $b--height$0 $a<N>$0      Height in rows $d(default: keep the image's aspect ratio)$0
   $b-m$0, $b--mode$0 $a<MODE>$0     $yblock$0, $ybraille$0, $yascii$0 $d(default: block)$0
   $b-c$0, $b--color$0 $a<MODE>$0    $ytrue$0, $y256$0, $ygray$0 $d(default: auto-detected, here {COLOR})$0
-  $b-d$0, $b--dither$0 $a<TYPE>$0   $yfs$0, $yordered$0, $ynone$0 $d(default: none; block, selects -c 256)$0
   $b-t$0, $b--threshold$0 $a<N>$0   Braille: dots fainter than N stay unlit $d(default: 40)$0
   $b-b$0, $b--bg$0 $a<COLOR>$0      Flatten transparency onto $yblack$0, $ywhite$0 or $yR,G,B$0
   $b--light$0               Draw for a light background $d(light theme, or paper)$0
@@ -715,7 +692,7 @@ fn logo(cols: usize, rows: usize, color: ColorMode, bd: render::Backdrop) -> Opt
     .ok()?;
     let (w, h) = (img.width, img.height);
     let mut out = Vec::new();
-    render::render_block(&mut img.pixels, w, h, color, Dither::None, bd, &mut out);
+    render::render_block(&mut img.pixels, w, h, color, bd, &mut out);
     String::from_utf8(out).ok()
 }
 
@@ -770,27 +747,6 @@ mod tests {
         expect_err(
             &["img.png", "-m", "ascii", "-t", "100"],
             "braille mode only",
-        );
-        expect_err(&["img.png", "-m", "braille", "-d", "fs"], "block mode only");
-        expect_err(&["img.png", "-d", "fs", "-c", "true"], "-c 256 only");
-        expect_err(&["img.png", "-d", "ordered", "-c", "gray"], "-c 256 only");
-        // -d none is the default, so it is always accepted.
-        let a = args(&["img.png", "-m", "braille", "-d", "none"]);
-        assert!(parse_args(&a, ColorMode::True).is_ok());
-    }
-
-    #[test]
-    fn parse_args_dither_selects_256() {
-        // Whatever the terminal, so the same command works everywhere.
-        for detected in [ColorMode::True, ColorMode::Gray, ColorMode::Ansi256] {
-            let opts = parse_args(&args(&["img.png", "-d", "fs"]), detected).unwrap();
-            assert_eq!(opts.color, ColorMode::Ansi256);
-            assert_eq!(opts.dither, Dither::FloydSteinberg);
-        }
-        let a = args(&["img.png", "-d", "ordered", "-c", "256"]);
-        assert_eq!(
-            parse_args(&a, ColorMode::True).unwrap().dither,
-            Dither::Ordered
         );
     }
 
@@ -910,11 +866,8 @@ mod tests {
         assert_eq!(opts.color, ColorMode::Ansi256);
         assert_eq!(opts.threshold, 100);
         assert_eq!(opts.bg, Some((1, 2, 3)));
-        let a = args(&["--dither=ordered", "img.png"]);
-        assert_eq!(
-            parse_args(&a, ColorMode::True).unwrap().dither,
-            Dither::Ordered
-        );
+        let a = args(&["--mode=ascii", "img.png"]);
+        assert!(parse_args(&a, ColorMode::True).unwrap().mode == Mode::Ascii);
         // Only long options take '='; flags take no value at all.
         expect_err(&["img.png", "-w=40"], "unknown option '-w=40'");
         expect_err(&["img.png", "--light=yes"], "--light takes no value");
@@ -943,7 +896,6 @@ mod tests {
         assert_eq!(opts.color, ColorMode::Gray);
         assert_eq!(opts.threshold, 60);
         expect_err(&["img.png", "--svg", "-m", "block"], "not block");
-        expect_err(&["img.png", "--svg", "-d", "fs"], "block mode only");
         expect_err(&["img.png", "--svg=fill"], "--svg takes no value");
         // --tint: off unless given, 50 without a number.
         assert_eq!(opts.tint, 0);
