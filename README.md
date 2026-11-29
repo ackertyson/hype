@@ -1,6 +1,6 @@
 # hype
 
-Render images as text art in your terminal, or as a detailed SVG mosaic that stays sharp at any scale (opt-in build feature).
+Render images as text art in your terminal, or as detailed SVG mosaics that stay sharp at any scale (opt-in build feature).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="hype-dark.png">

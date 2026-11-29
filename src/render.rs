@@ -84,7 +84,7 @@ impl Sgr {
             ColorMode::True => (r as u32) << 16 | (g as u32) << 8 | b as u32,
             ColorMode::Ansi256 => nearest_ansi256(r, g, b) as u32,
             ColorMode::Gray => {
-                let l = (lum1000(r, g, b) / 1000) as u8;
+                let l = ((lum1000(r, g, b) + 500) / 1000) as u8;
                 nearest_ansi256(l, l, l) as u32
             }
         }
@@ -270,16 +270,15 @@ pub fn render_block(
     backdrop: Backdrop,
     out: &mut Vec<u8>,
 ) {
-    match backdrop.bg {
-        Some(_) => apply_bg(pixels, backdrop.bg),
-        // Transparent areas show the terminal background, so fade translucent
-        // edges toward it (as assumed in braille and ascii) to keep
-        // silhouettes antialiased rather than ending in a full-color rim.
-        None => {
-            let (br, bg, bb) = backdrop.paper();
-            for p in pixels.iter_mut() {
-                (p.r, p.g, p.b) = alpha_blend(p.r, p.g, p.b, p.a, br, bg, bb);
-            }
+    // `--bg` flattens transparency onto its color. Without it, transparent
+    // areas show the terminal background, so translucent edges are only
+    // faded toward it (as braille and ascii assume) to keep silhouettes
+    // antialiased rather than ending in a full-color rim.
+    let (br, bg, bb) = backdrop.bg.unwrap_or(backdrop.paper());
+    for p in pixels.iter_mut() {
+        (p.r, p.g, p.b) = alpha_blend(p.r, p.g, p.b, p.a, br, bg, bb);
+        if backdrop.bg.is_some() {
+            p.a = 255;
         }
     }
     if color_mode == ColorMode::Ansi256 && dither != Dither::None {
@@ -636,7 +635,7 @@ pub(crate) fn ink_mean(sub: &[Pixel], ink: &[u8]) -> Rgb {
             .zip(ink)
             .map(|(p, &c)| f(p) as u32 * c as u32)
             .sum();
-        (s / w) as u8
+        ((s + w / 2) / w) as u8
     };
     (avg(|p| p.r), avg(|p| p.g), avg(|p| p.b))
 }
@@ -693,7 +692,8 @@ pub(crate) fn compensate((r, g, b): Rgb, ink: &[u8], ref_ink: u32) -> Rgb {
     } else {
         (ref_ink, cov)
     };
-    let s = |v: u8| (v as u32 * num / den) as u8;
+    // At most 255 before rounding (v ≤ max), so at most 255 after.
+    let s = |v: u8| ((v as u32 * num + den / 2) / den) as u8;
     (s(r), s(g), s(b))
 }
 
@@ -768,16 +768,6 @@ pub fn render_text(
         }
         sgr.end_line(out);
         newline(out, row, rows);
-    }
-}
-
-/// Composite pixels over a background color in place.
-fn apply_bg(pixels: &mut [Pixel], bg: Option<(u8, u8, u8)>) {
-    if let Some((br, bgc, bb)) = bg {
-        for p in pixels {
-            (p.r, p.g, p.b) = alpha_blend(p.r, p.g, p.b, p.a, br, bgc, bb);
-            p.a = 255;
-        }
     }
 }
 
@@ -863,22 +853,36 @@ fn quantize_channel(v: f32) -> u8 {
     CUBE_LEVELS[nearest_cube_index(v.clamp(0.0, 255.0) as u8)]
 }
 
-const BAYER_4X4: [[f32; 4]; 4] = [
-    [0.0, 8.0, 2.0, 10.0],
-    [12.0, 4.0, 14.0, 6.0],
-    [3.0, 11.0, 1.0, 9.0],
-    [15.0, 7.0, 13.0, 5.0],
-];
+const BAYER_4X4: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
+/// Ordered dithering between the two cube levels around each channel value:
+/// the upper one wherever the value's position between them exceeds the
+/// Bayer threshold, (b + ½)/16. The cube's steps are uneven (95, then 40),
+/// so a fixed spread added before rounding would crush shadows and hop
+/// three levels in midtones; this keeps every 4×4 tile's mean on the value.
 fn ordered_dither(pixels: &mut [Pixel], width: usize, height: usize) {
     for y in 0..height {
         for x in 0..width {
             let p = &mut pixels[y * width + x];
-            let t = (BAYER_4X4[y % 4][x % 4] / 16.0 - 0.5) * 64.0;
-            p.r = quantize_channel(p.r as f32 + t);
-            p.g = quantize_channel(p.g as f32 + t);
-            p.b = quantize_channel(p.b as f32 + t);
+            let t = 2 * BAYER_4X4[y % 4][x % 4] as u32 + 1;
+            for v in [&mut p.r, &mut p.g, &mut p.b] {
+                *v = dither_channel(*v, t);
+            }
         }
+    }
+}
+
+/// `v` dithered to a cube level, at threshold `t`/32.
+fn dither_channel(v: u8, t: u32) -> u8 {
+    let i = CUBE_LEVELS.iter().rposition(|&l| l <= v).unwrap();
+    let Some(&hi) = CUBE_LEVELS.get(i + 1) else {
+        return v;
+    };
+    let (lo, hi) = (CUBE_LEVELS[i], hi);
+    if (v - lo) as u32 * 32 > t * (hi - lo) as u32 {
+        hi
+    } else {
+        lo
     }
 }
 
@@ -1024,7 +1028,7 @@ mod tests {
     fn block_translucent_fades_toward_light() {
         // With --light, the same edge is antialiased against white instead.
         let s = block_on(&cells(&["####...."], px(255, 0, 0, 191), CLEAR), 1, LIGHT);
-        assert_eq!(s, "\x1b[38;2;255;63;63m▀\x1b[0m");
+        assert_eq!(s, "\x1b[38;2;255;64;64m▀\x1b[0m");
     }
 
     #[test]
@@ -1048,6 +1052,22 @@ mod tests {
         overlay(&mut canvas, 2, &[RED], 1, 1, 0);
         let r: Vec<u8> = canvas.iter().map(|p| p.r).collect();
         assert_eq!(r, [0, 255, 0, 0]);
+    }
+
+    #[test]
+    fn ordered_dither_keeps_tone() {
+        // Over a 4×4 tile, every value comes out as its two neighboring cube
+        // levels, averaging to the value within one 16th of their step.
+        for v in 0..=255u8 {
+            let mut tile = vec![px(v, v, v, 255); 16];
+            ordered_dither(&mut tile, 4, 4);
+            let i = CUBE_LEVELS.iter().rposition(|&l| l <= v).unwrap();
+            let (lo, hi) = (CUBE_LEVELS[i], *CUBE_LEVELS.get(i + 1).unwrap_or(&255));
+            assert!(tile.iter().all(|p| p.r == lo || p.r == hi), "{v}");
+            let mean = tile.iter().map(|p| p.r as f64).sum::<f64>() / 16.0;
+            let step = (hi - lo).max(1) as f64;
+            assert!((mean - v as f64).abs() <= step / 16.0, "{v}: {mean}");
+        }
     }
 
     fn braille_on(pixels: &[Pixel], cols: usize, backdrop: Backdrop) -> String {
@@ -1077,11 +1097,12 @@ mod tests {
     #[test]
     fn light_is_dark_logic_on_the_inverse() {
         // A light-background render picks exactly the glyphs a dark one picks
-        // for the inverted image, in the inverted colors.
+        // for the inverted image, in the inverted colors, translucent
+        // pixels included.
         let img: Vec<Pixel> = (0..6 * 2 * 4)
             .map(|i| {
                 let v = (i * 37 % 256) as u8;
-                px(v, v / 2 + 60, 255 - v, 255)
+                px(v, v / 2 + 60, 255 - v, [255, 200, 90][i % 3])
             })
             .collect();
         let glyphs = |s: String| -> String {

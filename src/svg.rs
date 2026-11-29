@@ -175,7 +175,7 @@ impl Style {
     fn shade(&self, sub: &[Pixel], cov: &[u8], c: Rgb) -> Option<Rgb> {
         if self.color == ColorMode::Gray {
             let t = tint(sub, cov, (255, 255, 255), self.tint)?;
-            let l = (crate::color::lum1000(t.0, t.1, t.2) / 1000) as u8;
+            let l = ((crate::color::lum1000(t.0, t.1, t.2) + 500) / 1000) as u8;
             let gray = Style {
                 color: ColorMode::True,
                 ..*self

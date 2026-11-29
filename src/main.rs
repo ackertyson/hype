@@ -553,7 +553,7 @@ fn visible_width(s: &str) -> usize {
 /// Help text, shown beside the logo on a wide enough terminal. Style tags:
 /// `$h` heading, `$b` bold, `$a` argument, `$y` value, `$d` dim, `$0` reset.
 const HELP_TOP: &str = "\
-$bhype$0 {VERSION} \u{2014} high-performance converter from images to high-fidelity terminal text art
+$bhype$0 {VERSION} \u{2014} high-performance converter from image to high-fidelity terminal text art
 
 $hUsage:$0 $bhype$0 $a<IMAGE>$0 [OPTIONS]
        $bhype$0 $b--layer$0 $a<IMAGE>$0... [OPTIONS]
@@ -577,8 +577,8 @@ $hOptions:$0
   $b-v$0, $b--version$0         Show version
 
 $hModes:$0
-  $yblock$0     Half blocks and quadrants, two colors per cell. Highest fidelity.
-  $ybraille$0   2x4 dots per cell in one color; unlit dots show the background.
+  $yblock$0     Half blocks and quadrants, highest color fidelity.
+  $ybraille$0   2x4 dots per cell in one color, highest edge fidelity.
   $yascii$0     Printable ASCII only: density ramp, shape-matched at edges.
             With --text, the input text in reading order.
 ";

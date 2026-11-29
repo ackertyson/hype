@@ -18,10 +18,13 @@ pub fn nearest_cube_index(v: u8) -> usize {
     }
 }
 
-/// Find the nearest ANSI 256-color index for an RGB value.
-/// Checks the 6×6×6 cube (16–231) and the 24-step grayscale (232–255).
+/// The nearest ANSI 256-color index for an RGB value under `color_dist`,
+/// from the 6×6×6 cube (16–231) and the 24-step gray ramp (232–255). Each
+/// candidate is exact: the distance is a weighted sum over channels, so the
+/// nearest cube color is the nearest level per channel, and the nearest
+/// gray is the ramp step nearest the gray that minimizes it, the weighted
+/// mean (2r + 4g + 3b) / 9.
 pub fn nearest_ansi256(r: u8, g: u8, b: u8) -> u8 {
-    // Cube match
     let ri = nearest_cube_index(r);
     let gi = nearest_cube_index(g);
     let bi = nearest_cube_index(b);
@@ -29,13 +32,9 @@ pub fn nearest_ansi256(r: u8, g: u8, b: u8) -> u8 {
     let (cr, cg, cb) = (CUBE_LEVELS[ri], CUBE_LEVELS[gi], CUBE_LEVELS[bi]);
     let cube_dist = color_dist(r, g, b, cr, cg, cb);
 
-    // Grayscale match
-    let gray_avg = ((r as u16 + g as u16 + b as u16) / 3) as u8;
-    let gray_step = if gray_avg < 8 {
-        0
-    } else {
-        ((gray_avg - 8) / 10).min(23)
-    };
+    // Steps are 8 + 10k; with m = 9 × the mean, k = round((m / 9 - 8) / 10).
+    let m = 2 * r as u32 + 4 * g as u32 + 3 * b as u32;
+    let gray_step = (m.saturating_sub(27) / 90).min(23) as u8;
     let gray_idx = 232 + gray_step;
     let gv = 8 + 10 * gray_step;
     let gray_dist = color_dist(r, g, b, gv, gv, gv);
@@ -75,21 +74,15 @@ pub fn color_dist(r1: u8, g1: u8, b1: u8, r2: u8, g2: u8, b2: u8) -> u32 {
     (2 * dr * dr + 4 * dg * dg + 3 * db * db) as u32
 }
 
-/// Alpha-blend a foreground pixel over a background color.
-/// Standard "over" compositing.
+/// Alpha-blend a foreground pixel over an opaque background color ("over"),
+/// rounded to nearest in exact integers. Rounding also makes it commute with
+/// inversion, which `--light` relies on: 255 − blend(f, a, white) is exactly
+/// blend(255 − f, a, black), as 255 is odd and so the sum never falls on a
+/// tie.
 pub fn alpha_blend(fr: u8, fg: u8, fb: u8, fa: u8, br: u8, bg: u8, bb: u8) -> (u8, u8, u8) {
-    if fa == 255 {
-        return (fr, fg, fb);
-    }
-    if fa == 0 {
-        return (br, bg, bb);
-    }
-    let a = fa as f32 / 255.0;
-    let inv = 1.0 - a;
-    let r = (fr as f32 * a + br as f32 * inv) as u8;
-    let g = (fg as f32 * a + bg as f32 * inv) as u8;
-    let b = (fb as f32 * a + bb as f32 * inv) as u8;
-    (r, g, b)
+    let (a, inv) = (fa as u32, 255 - fa as u32);
+    let mix = |f: u8, b: u8| ((f as u32 * a + b as u32 * inv + 127) / 255) as u8;
+    (mix(fr, br), mix(fg, bg), mix(fb, bb))
 }
 
 #[cfg(test)]
@@ -146,6 +139,40 @@ mod tests {
                 (r, g, b),
                 "index {i}"
             );
+        }
+    }
+
+    #[test]
+    fn nearest_ansi256_is_nearest() {
+        // Against every palette entry, over a lattice of colors and every
+        // gray; distances are compared, as ties may pick either.
+        let near = |r, g, b| {
+            let (pr, pg, pb) = ansi256_rgb(nearest_ansi256(r, g, b));
+            let best = (16..=255u8)
+                .map(ansi256_rgb)
+                .map(|(qr, qg, qb)| color_dist(r, g, b, qr, qg, qb))
+                .min()
+                .unwrap();
+            assert_eq!(color_dist(r, g, b, pr, pg, pb), best, "({r}, {g}, {b})");
+        };
+        for r in (0..=255).step_by(15) {
+            for g in (0..=255).step_by(15) {
+                for b in (0..=255).step_by(15) {
+                    near(r, g, b);
+                }
+            }
+        }
+        (0..=255).for_each(|v| near(v, v, v));
+    }
+
+    #[test]
+    fn alpha_blend_commutes_with_inversion() {
+        for f in 0..=255u8 {
+            for a in 0..=255u8 {
+                let light = alpha_blend(f, f, f, a, 255, 255, 255).0;
+                let dark = alpha_blend(255 - f, 0, 0, a, 0, 0, 0).0;
+                assert_eq!(255 - light, dark, "f {f}, a {a}");
+            }
         }
     }
 
