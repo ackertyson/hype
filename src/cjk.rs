@@ -165,7 +165,6 @@ impl Font {
 
     /// The number of weights; a glyph's weight index is below it, ink
     /// rising with it.
-    #[cfg(test)]
     pub fn weight_count(&self) -> usize {
         self.weights.len()
     }
@@ -182,14 +181,15 @@ impl Font {
         self.body[at..at + 16].try_into().unwrap()
     }
 
+    /// Total ink of character `index` at weight `w`.
+    pub fn ink(&self, index: usize, w: usize) -> u32 {
+        self.coverage(index, w).iter().map(|&v| v as u32).sum()
+    }
+
     /// The weight of character `index` whose total ink is closest to `ink`.
     pub fn weight_for(&self, index: usize, ink: u32) -> usize {
-        let total = |w| {
-            let cov = self.coverage(index, w);
-            cov.iter().map(|&v| v as u32).sum::<u32>()
-        };
         (0..self.weights.len())
-            .min_by_key(|&w| total(w).abs_diff(ink))
+            .min_by_key(|&w| self.ink(index, w).abs_diff(ink))
             .unwrap()
     }
 

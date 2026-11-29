@@ -389,8 +389,15 @@ fn wide_glyph<'a>(
     let index = font.index(ch, vertical)?;
     let weight = font.weight_for(index, ink);
     let cov = font.coverage(index, weight);
-    // Not clamped: CJK punctuation's floor is unexamined.
-    let c = render::compensate(render::ink_mean(sub, cov), cov, ink, 0);
+    // Compensation only bridges the steps between weights: it is aimed at
+    // `ink` only as far as this character's lightest and heaviest weights
+    // reach. Past them, a glyph is drawn at the cell's color: '、' isn't
+    // brightened for being small, nor a dense kanji dimmed for being heavy,
+    // as either then stood out from its neighbors (English text is treated
+    // alike: letters are compensated to an average letter, not the cell).
+    let heaviest = font.weight_count() - 1;
+    let reach = ink.clamp(font.ink(index, 0), font.ink(index, heaviest));
+    let c = render::compensate(render::ink_mean(sub, cov), cov, reach, 0);
     let (code, vertical) = font.code(index);
     let shape = Shape::Wide(Wide {
         code,
@@ -828,6 +835,19 @@ mod tests {
             weight("の"),
             weight("鸞")
         );
+    }
+
+    #[test]
+    fn wide_compensation_stops_at_the_glyphs_weights() {
+        // A tone heavier than even the boldest '、', or lighter than even the
+        // lightest '鸞', is drawn in the cell's own color: neither brightened
+        // for being small nor dimmed for being dense.
+        let fill = |g: u8, ch: &str| {
+            let s = svg_ascii(&[(g, g, g); 2], ColorMode::True, DARK, Some(ch));
+            uses(&s)[0].rsplit("fill=\"").next().unwrap().to_string()
+        };
+        assert_eq!(fill(120, "、"), "#787878\"/>");
+        assert_eq!(fill(40, "鸞"), "#282828\"/>");
     }
 
     #[test]
