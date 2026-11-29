@@ -29,26 +29,35 @@ use std::io::Write;
 /// A glyph, labeled (character, index into `WEIGHTS`), and its coverage.
 type Glyph = ((u8, u8), [u8; 8]);
 
-/// `render::ref_ink` for each weight, upright and italic: text in a cell is
-/// shown as bright as an average lowercase letter of the weight and style
-/// drawn there.
-const REF_INK: [u32; WEIGHTS.len()] = ref_inks(&RAMP);
-const ITALIC_REF_INK: [u32; WEIGHTS.len()] = ref_inks(&ITALICS);
+/// `render::letter_inks` for each weight, upright and italic: text in a
+/// cell is shown as bright as an average lowercase letter of the weight and
+/// style drawn there, but no glyph is brightened more than the thinnest.
+const INKS: LetterInks = letter_inks(&RAMP);
+const ITALIC_INKS: LetterInks = letter_inks(&ITALICS);
 
-/// Total ink of an average lowercase letter at each weight in `ramp`.
-const fn ref_inks(ramp: &[Glyph]) -> [u32; WEIGHTS.len()] {
+/// Total ink of an average and of the thinnest lowercase letter, by weight.
+type LetterInks = ([u32; WEIGHTS.len()], [u32; WEIGHTS.len()]);
+
+/// `LetterInks` of the lowercase letters in `ramp`.
+const fn letter_inks(ramp: &[Glyph]) -> LetterInks {
     let mut sums = [0; WEIGHTS.len()];
+    let mut thin = [u32::MAX; WEIGHTS.len()];
     let mut counts = [0; WEIGHTS.len()];
     let mut i = 0;
     while i < ramp.len() {
         let ((ch, w), cov) = ramp[i];
+        let w = w as usize;
         if ch.is_ascii_lowercase() {
-            let mut j = 0;
+            let (mut ink, mut j) = (0, 0);
             while j < 8 {
-                sums[w as usize] += cov[j] as u32;
+                ink += cov[j] as u32;
                 j += 1;
             }
-            counts[w as usize] += 1;
+            sums[w] += ink;
+            if ink < thin[w] {
+                thin[w] = ink;
+            }
+            counts[w] += 1;
         }
         i += 1;
     }
@@ -57,7 +66,7 @@ const fn ref_inks(ramp: &[Glyph]) -> [u32; WEIGHTS.len()] {
         sums[w] /= counts[w];
         w += 1;
     }
-    sums
+    (sums, thin)
 }
 
 /// Braille dot radius, in cells (a subpixel is 0.5 across).
@@ -340,10 +349,10 @@ fn text_mark(
 /// weight: a heavy '.' is still faint), and the color is compensated for
 /// the glyph's own ink.
 fn narrow_glyph(ch: u8, italic: bool, cell: &Cell) -> (Shape, Rgb, &'static [u8; 8]) {
-    let (refs, table) = if italic {
-        (&ITALIC_REF_INK, &ITALICS[..])
+    let ((refs, thin), table) = if italic {
+        (&ITALIC_INKS, &ITALICS[..])
     } else {
-        (&REF_INK, &OTHER[..])
+        (&INKS, &OTHER[..])
     };
     let ink = cell.ink();
     let w = (0..WEIGHTS.len())
@@ -354,7 +363,7 @@ fn narrow_glyph(ch: u8, italic: bool, cell: &Cell) -> (Shape, Rgb, &'static [u8;
     let g = (ch, w as u8);
     let upright = if italic { &[][..] } else { &RAMP[..] };
     let (_, cov) = upright.iter().chain(table).find(|x| x.0 == g).unwrap();
-    let c = render::compensate(render::ink_mean(&cell.sub, cov), cov, refs[w]);
+    let c = render::compensate(render::ink_mean(&cell.sub, cov), cov, refs[w], thin[w]);
     let shape = if italic {
         Shape::Italic(g)
     } else {
@@ -380,7 +389,8 @@ fn wide_glyph<'a>(
     let index = font.index(ch, vertical)?;
     let weight = font.weight_for(index, ink);
     let cov = font.coverage(index, weight);
-    let c = render::compensate(render::ink_mean(sub, cov), cov, ink);
+    // Not clamped: CJK punctuation's floor is unexamined.
+    let c = render::compensate(render::ink_mean(sub, cov), cov, ink, 0);
     let (code, vertical) = font.code(index);
     let shape = Shape::Wide(Wide {
         code,

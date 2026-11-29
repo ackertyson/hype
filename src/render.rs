@@ -584,40 +584,49 @@ pub(crate) fn mean_all(sub: &[Pixel]) -> Rgb {
     (q(sum(|p| p.r)), q(sum(|p| p.g)), q(sum(|p| p.b)))
 }
 
-/// Total ink of an average lowercase letter in `table`: text is shown as
-/// bright as such a letter would be in the cell's color.
-const fn ref_ink(table: &[Glyph]) -> u32 {
-    let (mut sum, mut n, mut i) = (0, 0, 0);
+/// Total ink of an average and of the thinnest lowercase letter in `table`:
+/// text is shown as bright as an average letter would be in the cell's
+/// color, but no glyph is brightened more than the thinnest letter.
+const fn letter_inks(table: &[Glyph]) -> (u32, u32) {
+    let (mut sum, mut n, mut thin, mut i) = (0, 0, u32::MAX, 0);
     while i < table.len() {
         if table[i].0.is_ascii_lowercase() {
-            let mut j = 0;
+            let (mut ink, mut j) = (0, 0);
             while j < 8 {
-                sum += table[i].1[j] as u32;
+                ink += table[i].1[j] as u32;
                 j += 1;
+            }
+            sum += ink;
+            if ink < thin {
+                thin = ink;
             }
             n += 1;
         }
         i += 1;
     }
-    sum / n
+    (sum / n, thin)
 }
 
-const REF_INK: u32 = ref_ink(&GLYPHS);
+const LETTER_INKS: (u32, u32) = letter_inks(&GLYPHS);
 
 /// Scale `c` so a glyph with `ink` looks as bright as one with `ref_ink`
-/// would: thin glyphs are brightened and heavy ones dimmed. Brightening stops
-/// where the largest channel reaches 255, so the hue is kept. On a light
-/// background `c` is inverted (`flatten`), so thin glyphs get darker ink.
-pub(crate) fn compensate((r, g, b): Rgb, ink: &[u8], ref_ink: u32) -> Rgb {
-    let cov: u32 = ink.iter().map(|&c| c as u32).sum();
-    let max = r.max(g).max(b) as u32;
-    let (num, den) = if max * ref_ink > 255 * cov {
-        (255, max)
-    } else {
-        (ref_ink, cov)
-    };
-    // At most 255 before rounding (v ≤ max), so at most 255 after.
-    let s = |v: u8| ((v as u32 * num + den / 2) / den) as u8;
+/// would: thin glyphs are brightened and heavy ones dimmed. The light is
+/// scaled, not the encoded value: with display gamma 2.2, scaling a value by
+/// k scales its light by k^2.2, so a '.' (a fifth of a letter's ink) scaled
+/// by 5 gave off about 7× a letter's light. A glyph is taken to have at
+/// least `thin` ink (the thinnest letter's), as even light-matched, small
+/// punctuation stood out brighter than the letters around it. Brightening
+/// stops where the largest channel reaches 255, so the hue is kept. On a
+/// light background `c` is inverted (`flatten`), so thin glyphs get darker
+/// ink.
+pub(crate) fn compensate((r, g, b): Rgb, ink: &[u8], ref_ink: u32, thin: u32) -> Rgb {
+    let cov = ink.iter().map(|&c| c as u32).sum::<u32>().max(thin);
+    let max = r.max(g).max(b) as f32;
+    let k = (ref_ink as f32 / cov as f32)
+        .powf(1.0 / 2.2)
+        .min(255.0 / max);
+    // Saturating: max · k is 255 at most, up to float error.
+    let s = |v: u8| (v as f32 * k).round() as u8;
     (s(r), s(g), s(b))
 }
 
@@ -674,9 +683,13 @@ pub fn render_text(
                     mean_all(&wide_cell(&s, &sub(p.col + 1, row)))
                 } else {
                     // Glyphs not in the measured table get the plain cell
-                    // mean, unscaled: about right for a letter, as REF_INK is.
+                    // mean, unscaled: about right for a letter, as the
+                    // average letter's ink is.
                     match GLYPHS.iter().find(|(g, _)| *g as char == p.ch) {
-                        Some((_, ink)) => compensate(ink_mean(&s, ink), ink, REF_INK),
+                        Some((_, ink)) => {
+                            let (avg, thin) = LETTER_INKS;
+                            compensate(ink_mean(&s, ink), ink, avg, thin)
+                        }
                         None => mean(&s, 0xff),
                     }
                 };
@@ -1114,6 +1127,19 @@ mod tests {
             level(&thin) > 100 && level(&heavy) < 100,
             "{thin:?} {heavy:?}"
         );
+        // Punctuation is brightened no more than the thinnest letter.
+        let (_, thin_ink) = LETTER_INKS;
+        let thinnest = GLYPHS
+            .iter()
+            .find(|(g, ink)| {
+                g.is_ascii_lowercase() && ink.iter().map(|&c| c as u32).sum::<u32>() == thin_ink
+            })
+            .unwrap()
+            .0 as char;
+        let dot = text(&gray, 1, ColorMode::True, ".");
+        let letter = text(&gray, 1, ColorMode::True, &thinnest.to_string());
+        assert_eq!(level(&dot), level(&letter), "{dot:?} {letter:?}");
+        assert!(level(&dot) > 100, "{dot:?}");
 
         let white = cells(&["########"], px(255, 255, 255, 255), px(0, 0, 0, 255));
         assert_eq!(
