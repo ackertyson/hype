@@ -20,6 +20,7 @@ contours, which exact area clipping would count twice.
 import argparse
 import hashlib
 import io
+import math
 import pathlib
 import re
 import sys
@@ -479,6 +480,21 @@ def emit(path, outlines, cov, italic, italic_cov, ramp):
         italic,
     )
     printable = [chr(c) for c in range(32, 127)]
+    # --mask stacks its lines by their ink, not the line height: each
+    # glyph's vertical extent, rounded outward to whole path units.
+    ink = []
+    for c in printable:
+        ys = [y for edge in outlines[EMIT_WEIGHTS[-1]][c][1] for _, y in edge]
+        if ys:
+            ink.append((c, math.floor(min(ys) * PATH_UNITS), math.ceil(max(ys) * PATH_UNITS)))
+    out += [
+        "/// Each upright glyph's ink at the heaviest weight, (top, bottom): y in",
+        "/// `PATHS`' units, cell-local. For --mask, which stacks lines by their ink.",
+        f"pub const HEAVY_INK: [(u8, i16, i16); {len(ink)}] = [",
+        *(f"    ({byte_lit(c)}, {top}, {bottom})," for c, top, bottom in ink),
+        "];",
+        "",
+    ]
     # One scale, shared by all weights and styles so heavier glyphs keep
     # their extra ink: the densest subpixel reads as 255.
     scale = 255 / max(

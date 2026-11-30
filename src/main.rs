@@ -158,25 +158,16 @@ fn svg_out(opts: &Opts, text: Option<(Vec<u8>, String)>) -> Vec<u8> {
         })
     });
     let mut img = load_image(opts);
-    let (bd, mut out) = (backdrop(opts), Vec::new());
+    let style = svg::Style {
+        color: opts.color,
+        backdrop: backdrop(opts),
+        tint: opts.tint,
+        mask: opts.mask.as_deref(),
+    };
+    let mut out = Vec::new();
     match opts.mode {
-        Mode::Braille => svg::braille(
-            &mut img,
-            opts.color,
-            opts.threshold,
-            bd,
-            opts.tint,
-            &mut out,
-        ),
-        _ => svg::ascii(
-            &mut img,
-            opts.color,
-            bd,
-            text.as_ref(),
-            font.as_ref(),
-            opts.tint,
-            &mut out,
-        ),
+        Mode::Braille => svg::braille(&mut img, style, opts.threshold, &mut out),
+        _ => svg::ascii(&mut img, style, text.as_ref(), font.as_ref(), &mut out),
     }
     out
 }
@@ -257,6 +248,8 @@ struct Opts {
     lang: Option<Lang>,
     /// `--tint` strength, percent of the ink (0: off).
     tint: u32,
+    /// `--mask`: text the SVG is drawn only inside, lines as given.
+    mask: Option<String>,
     help: bool,
     version: bool,
 }
@@ -289,6 +282,7 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Opts, String>
         svg: false,
         lang: None,
         tint: 0,
+        mask: None,
         help: false,
         version: false,
     };
@@ -370,6 +364,23 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Opts, String>
                     }
                 };
             }
+            "--mask" => {
+                let val = take(args, &mut i, &mut inline, "mask")?;
+                // Recursive's outlines are printable ASCII; an empty line
+                // would only shrink the rest.
+                if let Some(c) = val
+                    .chars()
+                    .find(|&c| c != '\n' && !(' '..='~').contains(&c))
+                {
+                    return Err(format!(
+                        "--mask takes printable ASCII and newlines, not {c:?}"
+                    ));
+                }
+                if val.split('\n').any(|l| l.trim().is_empty()) {
+                    return Err("--mask has an empty line".into());
+                }
+                opts.mask = Some(val.to_string());
+            }
             "-t" | "--threshold" => {
                 let val = take(args, &mut i, &mut inline, "threshold")?;
                 let n = parse_num::<u16>(val, "threshold")?;
@@ -425,6 +436,8 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Opts, String>
         opts.color = color.unwrap_or(ColorMode::True);
     } else if opts.tint > 0 {
         return Err("--tint works with --svg only".into());
+    } else if opts.mask.is_some() {
+        return Err("--mask works with --svg only".into());
     } else if let Some(c) = color {
         opts.color = c;
     }
@@ -549,6 +562,7 @@ $hOptions:$0
   $b--svg$0                 Vector SVG output, ascii or braille $d(default: ascii)$0
   $b--lang$0 $a<LANG>$0         SVG text: draw CJK with $yja$0 or $yzh$0 glyph data $d(installed apart)$0
   $b--tint$0[=$a<N>$0]          SVG: tint cells to carry tone glyphs can't $d(0-100, default 50)$0
+  $b--mask$0 $a<TEXT>$0         SVG: overlay provided text as mask $d(sees example below)$0
   $b-l$0, $b--layer$0           Overlay further images, in order, on the first
   $b-h$0, $b--help$0, $bhelp$0      Show this help
   $b-v$0, $b--version$0         Show version
@@ -586,6 +600,10 @@ $hOutput contract$0 $d(for scripts and agents)$0
   - --svg ({SVG}): one SVG document, then a newline. 1x2-unit
     cells, full color unless -c is given. Glyphs: Recursive (c) The
     Recursive Project Authors; --lang: Noto Sans CJK (c) Adobe; SIL OFL.
+  - --mask TEXT: the image shows only through the letters of TEXT, set in
+    bold Recursive, scaled to fit and centered; elsewhere is plain
+    background. Printable ASCII, backslash-escaped newlines and whitespace
+    only; a blank line is an error.
   - Errors: one line \"hype: <message>\" on stderr, exit status 1, also for
     options with no effect (e.g. -t outside braille). A closed pipe is not.
 
@@ -603,6 +621,7 @@ $hExamples:$0
   $bhype$0 logo.png --text=chapter.txt  $d# the image drawn in a book's words$0
   $bfortune$0 | $bhype$0 logo.png --text    $d# ...or in piped text$0
   $bhype$0 photo.jpg -w 200 --svg --light > print.svg  $d# vector art to print$0
+  $bhype$0 ink.png --svg --text=book.txt --mask MASK\\nTHIS > scroll.svg
   $bhype$0 ink.png --svg --text=sutra.txt --lang ja --vertical > scroll.svg
 ";
 
@@ -916,6 +935,22 @@ mod tests {
             "unexpected argument '30' (did you mean --tint=30?)",
         );
         expect_err(&["img.png", "--tint"], "--svg only");
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn mask_is_svg_text_of_nonempty_lines() {
+        let a = args(&["img.png", "--svg", "--mask", "SOME\nPHRASE"]);
+        let opts = parse_args(&a, ColorMode::True).unwrap();
+        assert_eq!(opts.mask.as_deref(), Some("SOME\nPHRASE"));
+        let opts = parse_args(&args(&["img.png", "--svg", "--mask=Hi"]), ColorMode::True);
+        assert_eq!(opts.unwrap().mask.as_deref(), Some("Hi"));
+        expect_err(&["img.png", "--mask", "Hi"], "--svg only");
+        expect_err(&["img.png", "--svg", "--mask"], "missing value");
+        expect_err(&["img.png", "--svg", "--mask", "A\n\nB"], "empty line");
+        expect_err(&["img.png", "--svg", "--mask", "A\n "], "empty line");
+        expect_err(&["img.png", "--svg", "--mask", "café"], "not 'é'");
+        expect_err(&["img.png", "--svg", "--mask", "a\tb"], "not '\\t'");
     }
 
     #[test]

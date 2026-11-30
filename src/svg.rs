@@ -21,7 +21,7 @@ use crate::decode::Image;
 // terminal; OTHER and ITALICS are every other printable glyph at each
 // weight, upright and italic, for `--text`. TRANSFORM maps outlines onto the
 // 1×2 cell, precomputed as text: formatting floats here added 13 KB of code.
-use crate::recursive::{ITALIC_PATHS, ITALICS, OTHER, PATHS, RAMP, TRANSFORM, WEIGHTS};
+use crate::recursive::{HEAVY_INK, ITALIC_PATHS, ITALICS, OTHER, PATHS, RAMP, TRANSFORM, WEIGHTS};
 use crate::render::{self, Backdrop, ColorMode, Pixel, Rgb};
 use crate::text::{Placed, Text};
 use std::io::Write;
@@ -152,16 +152,17 @@ impl std::fmt::Display for Id {
     }
 }
 
-/// How marks are colored: the color mode, the backdrop, and the tint
-/// strength (`--tint`, percent).
+/// How the image is drawn: the color mode, the backdrop, the tint strength
+/// (`--tint`, percent), and the `--mask` text, if any.
 #[derive(Clone, Copy)]
-struct Style {
-    color: ColorMode,
-    backdrop: Backdrop,
-    tint: u32,
+pub struct Style<'a> {
+    pub color: ColorMode,
+    pub backdrop: Backdrop,
+    pub tint: u32,
+    pub mask: Option<&'a str>,
 }
 
-impl Style {
+impl Style<'_> {
     /// The color to draw `c` (from a `flatten`ed image) in: inverted back on
     /// a light background, and as the terminal would show it for `-c 256`.
     /// Gray draws everything in one ink color, as the terminal modes then
@@ -282,19 +283,12 @@ impl Cells {
 /// terminal's (`Text::place`); full-width characters are drawn from `font`.
 pub fn ascii(
     img: &mut Image,
-    color: ColorMode,
-    backdrop: Backdrop,
+    style: Style,
     text: Option<&Text>,
     font: Option<&Font>,
-    tint: u32,
     out: &mut Vec<u8>,
 ) {
-    render::flatten(&mut img.pixels, backdrop);
-    let style = Style {
-        color,
-        backdrop,
-        tint,
-    };
+    render::flatten(&mut img.pixels, style.backdrop);
     let cells = Cells::new(img);
     let (cols, rows) = (img.width / 2, img.height / 4);
     let mut marks = Vec::new();
@@ -310,7 +304,7 @@ pub fn ascii(
             |p| marks.extend(text_mark(style, &cells, p, text.is_vertical(), font)),
         ),
     }
-    write(out, cols, rows, &marks, backdrop, font);
+    write(out, cols, rows, &marks, style, font);
 }
 
 /// The mark for a placed character of `--text`, None for an untinted space.
@@ -409,20 +403,8 @@ fn wide_glyph<'a>(
 }
 
 /// Braille mode as SVG: lit dots as circles.
-pub fn braille(
-    img: &mut Image,
-    color: ColorMode,
-    threshold: u8,
-    backdrop: Backdrop,
-    tint: u32,
-    out: &mut Vec<u8>,
-) {
-    render::flatten(&mut img.pixels, backdrop);
-    let style = Style {
-        color,
-        backdrop,
-        tint,
-    };
+pub fn braille(img: &mut Image, style: Style, threshold: u8, out: &mut Vec<u8>) {
+    render::flatten(&mut img.pixels, style.backdrop);
     let limit = threshold as u32 * 1000;
     let (cols, rows) = (img.width / 2, img.height / 4);
     let mut marks = Vec::new();
@@ -437,20 +419,70 @@ pub fn braille(
             }
         }
     }
-    write(out, cols, rows, &marks, backdrop, None);
+    write(out, cols, rows, &marks, style, None);
+}
+
+/// The advance in path units (600 font units, at 2 path units per font unit).
+const MASK_CELL: isize = 1200;
+
+/// Space between one `--mask` line's ink and the next's, in path units (50
+/// font units, about a fourteenth of a capital's height): lines almost touch.
+const MASK_GAP: isize = 100;
+
+/// `--mask`: the text in Recursive's heaviest weight, white on nothing, at
+/// the font's own proportions, each line centered in a block that a nested
+/// `<svg>` fits and centers on the canvas. Lines are stacked by their own
+/// ink (`HEAVY_INK`), not the line height, which would leave about a
+/// capital's height between all-caps lines. The viewBox is in path units, so
+/// every number is an integer. Lines are as given (none blank); a space has
+/// no outline.
+fn write_mask(out: &mut Vec<u8>, text: &str, w: usize, h: usize) {
+    let heaviest = WEIGHTS.len() as u8 - 1;
+    let lines: Vec<&[u8]> = text.split('\n').map(str::as_bytes).collect();
+    let longest = lines.iter().map(|l| l.len()).max().unwrap_or(0) as isize;
+    // Each line's ink, (top, bottom), cell-local.
+    let inks: Vec<(isize, isize)> = lines
+        .iter()
+        .map(|line| {
+            let ink = HEAVY_INK.iter().filter(|g| line.contains(&g.0));
+            let top = ink.clone().map(|g| g.1).min().unwrap_or(0);
+            (top as isize, ink.map(|g| g.2).max().unwrap_or(0) as isize)
+        })
+        .collect();
+    let height: isize = inks.iter().map(|(t, b)| b - t + MASK_GAP).sum::<isize>() - MASK_GAP;
+    let _ = write!(
+        out,
+        "<mask id=\"mask\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"{w}\" height=\"{h}\">\n\
+         <svg viewBox=\"0 0 {} {height}\" width=\"{w}\" height=\"{h}\" fill=\"#fff\">\n",
+        longest * MASK_CELL,
+    );
+    let mut ink_top = 0;
+    for (line, (top, bottom)) in lines.iter().zip(inks) {
+        let indent = (longest - line.len() as isize) * MASK_CELL / 2;
+        let y = ink_top - top;
+        for (col, &ch) in line.iter().enumerate() {
+            let Some((_, d)) = PATHS.iter().find(|p| p.0 == (ch, heaviest)) else {
+                continue;
+            };
+            let x = indent + col as isize * MASK_CELL;
+            let _ = writeln!(out, "<path transform=\"translate({x} {y})\" d=\"{d}\"/>");
+        }
+        ink_top += bottom - top + MASK_GAP;
+    }
+    out.extend_from_slice(b"</svg>\n</mask>\n");
 }
 
 /// The SVG document: background, the shapes used (full-width ones from
-/// `font`), then the marks.
+/// `font`), then the marks, inside the mask if there is one.
 fn write(
     out: &mut Vec<u8>,
     cols: usize,
     rows: usize,
     marks: &[Mark],
-    backdrop: Backdrop,
+    style: Style,
     font: Option<&Font>,
 ) {
-    let (paper, ink) = if backdrop.light {
+    let (paper, ink) = if style.backdrop.light {
         ("#fff", "#000")
     } else {
         ("#000", "#fff")
@@ -499,7 +531,13 @@ fn write(
             }
         }
     }
+    if let Some(text) = style.mask {
+        write_mask(out, text, w, h);
+    }
     out.extend_from_slice(b"</defs>\n");
+    if style.mask.is_some() {
+        out.extend_from_slice(b"<g mask=\"url(#mask)\">\n");
+    }
     if marks.iter().any(|m| m.tint.is_some()) {
         // Crisp edges, or antialiasing leaves hairline seams between cells.
         // Each tint is its own path, not a `<use>`: Chrome instantiates every
@@ -526,7 +564,11 @@ fn write(
         }
         out.extend_from_slice(b"/>\n");
     }
-    out.extend_from_slice(b"</g>\n</svg>");
+    out.extend_from_slice(b"</g>\n");
+    if style.mask.is_some() {
+        out.extend_from_slice(b"</g>\n");
+    }
+    out.extend_from_slice(b"</svg>");
 }
 
 #[cfg(test)]
@@ -559,11 +601,21 @@ mod tests {
         }
     }
 
+    fn style(color: ColorMode, backdrop: Backdrop, tint: u32) -> Style<'static> {
+        Style {
+            color,
+            backdrop,
+            tint,
+            mask: None,
+        }
+    }
+
     /// `img` drawn with `text`, full-width characters from the fixture.
     fn svg_text(img: &[Rgb], color: ColorMode, bd: Backdrop, text: Option<&Text>) -> String {
         let mut out = Vec::new();
         let font = Font::fixture();
-        ascii(&mut solid(img), color, bd, text, Some(&font), 0, &mut out);
+        let style = style(color, bd, 0);
+        ascii(&mut solid(img), style, text, Some(&font), &mut out);
         String::from_utf8(out).unwrap()
     }
 
@@ -585,16 +637,63 @@ mod tests {
         let mut out = Vec::new();
         let text = text.map(|s| Text::raw(s, false));
         let font = Font::fixture();
+        let style = style(color, LIGHT, pct);
+        ascii(&mut solid(img), style, text.as_ref(), Some(&font), &mut out);
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn mask_draws_only_inside_the_text() {
+        let mut out = Vec::new();
+        let style = Style {
+            mask: Some("A B\nC"),
+            ..style(ColorMode::True, DARK, 50)
+        };
         ascii(
-            &mut solid(img),
-            color,
-            LIGHT,
-            text.as_ref(),
-            Some(&font),
-            pct,
+            &mut solid(&[(255, 255, 255); 4]),
+            style,
+            None,
+            None,
             &mut out,
         );
-        String::from_utf8(out).unwrap()
+        let s = String::from_utf8(out).unwrap();
+        // The paper is outside the mask; the tints and glyphs inside it.
+        let (paper, mask) = (s.find("<rect ").unwrap(), s.find("<g mask=").unwrap());
+        assert!(paper < mask && mask < s.find("<use ").unwrap(), "{s}");
+        assert!(s.ends_with("</g>\n</g>\n</svg>"), "{s}");
+        let heavy = |c| PATHS.iter().find(|p| p.0 == (c, 4)).unwrap().1;
+        let ink = |c| {
+            HEAVY_INK
+                .iter()
+                .find(|g| g.0 == c)
+                .map(|g| (g.1, g.2))
+                .unwrap()
+        };
+        // Each line's ink, and the second's starts just below the first's.
+        let (a, b, c) = (ink(b'A'), ink(b'B'), ink(b'C'));
+        let (top1, bottom1) = (a.0.min(b.0), a.1.max(b.1));
+        let next = bottom1 - top1 + MASK_GAP as i16;
+        let height = next + c.1 - c.0;
+        // Three cells wide by the two lines' ink, fit and centered on the
+        // 4×2-unit canvas by the nested svg.
+        let viewbox = format!("<svg viewBox=\"0 0 3600 {height}\" width=\"4\" height=\"2\"");
+        assert!(s.contains(&viewbox), "{s}");
+        let glyphs: Vec<&str> = s.lines().filter(|l| l.contains("translate(")).collect();
+        let path = |x, y, ch| {
+            format!(
+                "<path transform=\"translate({x} {y})\" d=\"{}\"/>",
+                heavy(ch)
+            )
+        };
+        assert_eq!(
+            glyphs,
+            [
+                path(0, -top1, b'A'),
+                path(2400, -top1, b'B'),
+                // A short line is centered, by half cells.
+                path(1200, next - c.0, b'C'),
+            ]
+        );
     }
 
     #[test]
@@ -876,15 +975,8 @@ mod tests {
         let w = (255, 255, 255);
         let text = Text::raw("親", false);
         let mut out = Vec::new();
-        ascii(
-            &mut solid(&[w, w]),
-            ColorMode::True,
-            DARK,
-            Some(&text),
-            None,
-            0,
-            &mut out,
-        );
+        let style = style(ColorMode::True, DARK, 0);
+        ascii(&mut solid(&[w, w]), style, Some(&text), None, &mut out);
         assert!(uses(&String::from_utf8(out).unwrap()).is_empty());
         let s = svg_ascii(&[w, w], ColorMode::True, DARK, Some("说"));
         assert!(uses(&s).is_empty(), "{s}");
@@ -917,7 +1009,7 @@ mod tests {
     fn braille_draws_lit_dots_as_circles() {
         let mut out = Vec::new();
         let mut img = solid(&[(255, 255, 255), (0, 0, 0)]);
-        braille(&mut img, ColorMode::True, 40, DARK, 0, &mut out);
+        braille(&mut img, style(ColorMode::True, DARK, 0), 40, &mut out);
         let s = String::from_utf8(out).unwrap();
         assert_eq!(s.matches("<circle ").count(), 8, "{s}");
         assert!(
