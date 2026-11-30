@@ -425,21 +425,32 @@ pub fn braille(img: &mut Image, style: Style, threshold: u8, out: &mut Vec<u8>) 
 /// The advance in path units (600 font units, at 2 path units per font unit).
 const MASK_CELL: isize = 1200;
 
+/// A `--mask` space's advance in path units: the median ink gap between
+/// adjacent heavy monospace letters (50 font units, from their side
+/// bearings), so with those bearings a word break is about twice a letter
+/// gap: just enough to read, hiding as little of the art as possible. (The
+/// monospace space is a full cell; even the proportional one, half a cell,
+/// hid more than a break needs.) Even, so centering stays in integers.
+const MASK_SPACE: isize = 100;
+
 /// Space between one `--mask` line's ink and the next's, in path units (50
 /// font units, about a fourteenth of a capital's height): lines almost touch.
 const MASK_GAP: isize = 100;
 
 /// `--mask`: the text in Recursive's heaviest weight, white on nothing, at
-/// the font's own proportions, each line centered in a block that a nested
-/// `<svg>` fits and centers on the canvas. Lines are stacked by their own
-/// ink (`HEAVY_INK`), not the line height, which would leave about a
-/// capital's height between all-caps lines. The viewBox is in path units, so
-/// every number is an integer. Lines are as given (none blank); a space has
-/// no outline.
+/// the font's own proportions but with a narrow space (`MASK_SPACE`), each
+/// line centered in a block that a nested `<svg>` fits and centers on the
+/// canvas. Lines are stacked by their own ink (`HEAVY_INK`), not the line
+/// height, which would leave about a capital's height between all-caps
+/// lines. The viewBox is in path units, so every number is an integer
+/// (advances are multiples of 100, so half a difference is whole). Lines are
+/// as given (none blank); a space has no outline.
 fn write_mask(out: &mut Vec<u8>, text: &str, w: usize, h: usize) {
     let heaviest = WEIGHTS.len() as u8 - 1;
+    let advance = |ch: u8| if ch == b' ' { MASK_SPACE } else { MASK_CELL };
     let lines: Vec<&[u8]> = text.split('\n').map(str::as_bytes).collect();
-    let longest = lines.iter().map(|l| l.len()).max().unwrap_or(0) as isize;
+    let width = |line: &[u8]| line.iter().map(|&ch| advance(ch)).sum::<isize>();
+    let longest = lines.iter().map(|l| width(l)).max().unwrap_or(0);
     // Each line's ink, (top, bottom), cell-local.
     let inks: Vec<(isize, isize)> = lines
         .iter()
@@ -454,18 +465,17 @@ fn write_mask(out: &mut Vec<u8>, text: &str, w: usize, h: usize) {
         out,
         "<mask id=\"mask\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"{w}\" height=\"{h}\">\n\
          <svg viewBox=\"0 0 {} {height}\" width=\"{w}\" height=\"{h}\" fill=\"#fff\">\n",
-        longest * MASK_CELL,
+        longest,
     );
     let mut ink_top = 0;
     for (line, (top, bottom)) in lines.iter().zip(inks) {
-        let indent = (longest - line.len() as isize) * MASK_CELL / 2;
+        let mut x = (longest - width(line)) / 2;
         let y = ink_top - top;
-        for (col, &ch) in line.iter().enumerate() {
-            let Some((_, d)) = PATHS.iter().find(|p| p.0 == (ch, heaviest)) else {
-                continue;
-            };
-            let x = indent + col as isize * MASK_CELL;
-            let _ = writeln!(out, "<path transform=\"translate({x} {y})\" d=\"{d}\"/>");
+        for &ch in line.iter() {
+            if let Some((_, d)) = PATHS.iter().find(|p| p.0 == (ch, heaviest)) {
+                let _ = writeln!(out, "<path transform=\"translate({x} {y})\" d=\"{d}\"/>");
+            }
+            x += advance(ch);
         }
         ink_top += bottom - top + MASK_GAP;
     }
@@ -674,9 +684,9 @@ mod tests {
         let (top1, bottom1) = (a.0.min(b.0), a.1.max(b.1));
         let next = bottom1 - top1 + MASK_GAP as i16;
         let height = next + c.1 - c.0;
-        // Three cells wide by the two lines' ink, fit and centered on the
-        // 4×2-unit canvas by the nested svg.
-        let viewbox = format!("<svg viewBox=\"0 0 3600 {height}\" width=\"4\" height=\"2\"");
+        // Two cells and a narrow space wide by the two lines' ink, fit and
+        // centered on the 4×2-unit canvas by the nested svg.
+        let viewbox = format!("<svg viewBox=\"0 0 2500 {height}\" width=\"4\" height=\"2\"");
         assert!(s.contains(&viewbox), "{s}");
         let glyphs: Vec<&str> = s.lines().filter(|l| l.contains("translate(")).collect();
         let path = |x, y, ch| {
@@ -689,9 +699,9 @@ mod tests {
             glyphs,
             [
                 path(0, -top1, b'A'),
-                path(2400, -top1, b'B'),
-                // A short line is centered, by half cells.
-                path(1200, next - c.0, b'C'),
+                path(1300, -top1, b'B'),
+                // A short line is centered.
+                path(650, next - c.0, b'C'),
             ]
         );
     }
