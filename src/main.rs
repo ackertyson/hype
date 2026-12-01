@@ -289,21 +289,18 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Opts, String>
     let mut mode = None;
     let mut color = None;
     let mut threshold_given = false;
-    // An optional value given bare (`--text`), and the positional argument
-    // right after one: tools differ on whether `--text FILE` works, so a
-    // hint if that was meant as its value.
-    let mut bare: Option<&str> = None;
-    let mut hint = None;
+    // The word a bare --text took as its file, for the error if that left
+    // no image (`--text img.png`, meant as stdin).
+    let mut text_word = None;
 
     let mut i = 0;
     while i < args.len() {
-        // A long option's value may be attached with '='; an optional value
-        // (--text, --tint) only can be, so it never takes the next word.
+        // A long option's value may be attached with '=', or follow as the
+        // next word.
         let (name, mut inline) = match args[i].split_once('=') {
             Some((n, v)) if n.starts_with("--") => (n, Some(v)),
             _ => (args[i].as_str(), None),
         };
-        let after_bare = bare.take();
         match name {
             "-h" | "--help" | "help" => opts.help = true,
             "-v" | "--version" => opts.version = true,
@@ -327,9 +324,10 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Opts, String>
             }
             "--text" => {
                 // Without a file: stdin.
-                let file = optional(&mut inline, "text")?;
-                if file.is_none() {
-                    bare = Some("--text");
+                let given = inline.is_some();
+                let file = optional(args, &mut i, &mut inline, "text")?;
+                if !given {
+                    text_word = file;
                 }
                 opts.text = Some(home(file.unwrap_or("-")));
             }
@@ -353,15 +351,12 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Opts, String>
                 });
             }
             "--tint" => {
-                opts.tint = match optional(&mut inline, "tint")? {
+                opts.tint = match optional(args, &mut i, &mut inline, "tint")? {
                     Some(v) => match parse_num(v, "tint")? {
                         n @ 0..=100 => n,
                         _ => return Err("tint must be 0-100".into()),
                     },
-                    None => {
-                        bare = Some("--tint");
-                        50
-                    }
+                    None => 50,
                 };
             }
             "--mask" => {
@@ -396,15 +391,8 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Opts, String>
             }
             "--light" => opts.light = true,
             other => {
-                if let Some(flag) = after_bare {
-                    hint.get_or_insert(format!("{flag}={other}"));
-                }
                 if other.starts_with('-') {
-                    return Err(match (other, hint) {
-                        // `--text -`: stdin is bare --text, or --text=-.
-                        ("-", Some(h)) => format!("unknown option '-' (did you mean {h}?)"),
-                        _ => format!("unknown option '{other}'"),
-                    });
+                    return Err(format!("unknown option '{other}'"));
                 }
                 opts.images.push(other.to_string());
             }
@@ -453,11 +441,19 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Opts, String>
     if let [_, extra, ..] = &opts.images[..]
         && !opts.layer
     {
-        return Err(match hint {
-            // An optional value given after a space, as some tools allow.
-            Some(h) => format!("unexpected argument '{extra}' (did you mean {h}?)"),
-            None => format!("unexpected argument '{extra}' (use --layer to overlay images)"),
-        });
+        return Err(format!(
+            "unexpected argument '{extra}' (use --layer to overlay images)"
+        ));
+    }
+    if let Some(word) = text_word
+        && opts.images.is_empty()
+        && !opts.help
+        && !opts.version
+    {
+        return Err(format!(
+            "no image specified (--text took '{word}' as its file; \
+             for stdin, put --text last or use --text -)"
+        ));
     }
     Ok(opts)
 }
@@ -471,28 +467,39 @@ fn home(path: &str) -> String {
     }
 }
 
-/// A required value: attached with '=', else the next argument.
+/// A required value: attached with '=' (and then not empty), else the next
+/// argument.
 fn take<'a>(
     args: &'a [String],
     i: &mut usize,
     inline: &mut Option<&'a str>,
     name: &str,
 ) -> Result<&'a str, String> {
-    if let Some(v) = optional(inline, name)? {
-        return Ok(v);
-    }
-    *i += 1;
-    args.get(*i)
-        .map(String::as_str)
-        .ok_or_else(|| format!("missing value for --{name}"))
-}
-
-/// An optional value: only as attached with '=' (and then not empty).
-fn optional<'a>(inline: &mut Option<&'a str>, name: &str) -> Result<Option<&'a str>, String> {
     match inline.take() {
         Some("") => Err(format!("missing value for --{name}")),
-        v => Ok(v),
+        Some(v) => Ok(v),
+        None => {
+            *i += 1;
+            args.get(*i)
+                .map(String::as_str)
+                .ok_or_else(|| format!("missing value for --{name}"))
+        }
     }
+}
+
+/// An optional value: as `take`, but none when there is no next argument or
+/// it is an option ('-' alone is a value: stdin).
+fn optional<'a>(
+    args: &'a [String],
+    i: &mut usize,
+    inline: &mut Option<&'a str>,
+    name: &str,
+) -> Result<Option<&'a str>, String> {
+    let next = args.get(*i + 1).map(String::as_str);
+    if inline.is_none() && next.is_none_or(|n| n.starts_with('-') && n != "-") {
+        return Ok(None);
+    }
+    take(args, i, inline, name).map(Some)
 }
 
 fn parse_num<T: std::str::FromStr>(val: &str, name: &str) -> Result<T, String> {
@@ -557,11 +564,11 @@ $hOptions:$0
   $b-t$0, $b--threshold$0 $a<N>$0   Braille: dots fainter than N stay unlit $d(default: 40)$0
   $b-b$0, $b--bg$0 $a<COLOR>$0      Flatten transparency onto $yblack$0, $ywhite$0 or $yR,G,B$0
   $b--light$0               Draw for a light background $d(light theme, or paper)$0
-  $b--text$0[=$a<FILE>$0]       Draw the image with this text $d(default: stdin; implies ascii)$0
+  $b--text$0 [$a<FILE>$0]       Draw the image with this text $d(default: stdin; implies ascii)$0
   $b--vertical$0            Text: top to bottom, in columns from the right
   $b--svg$0                 Vector SVG output, ascii or braille $d(default: ascii)$0
   $b--lang$0 $a<LANG>$0         SVG text: draw CJK with $yja$0 or $yzh$0 glyph data $d(installed apart)$0
-  $b--tint$0[=$a<N>$0]          SVG: tint cells to carry tone glyphs can't $d(0-100, default 50)$0
+  $b--tint$0 [$a<N>$0]          SVG: tint cells to carry tone glyphs can't $d(0-100, default 50)$0
   $b--mask$0 $a<TEXT>$0         SVG: overlay provided text as mask $d(sees example below)$0
   $b-l$0, $b--layer$0           Overlay further images, in order, on the first
   $b-h$0, $b--help$0, $bhelp$0      Show this help
@@ -576,8 +583,9 @@ $hModes:$0
 
 const HELP_REST: &str = "
 $hOutput contract$0 $d(for scripts and agents)$0
-  - Values: --opt V or --opt=V, -o V. Optional ones, shown [=...], only
-    with '=': the next word is never taken. --text=~/f expands the ~.
+  - Values: --opt V or --opt=V, -o V. An optional one, shown [...], is
+    absent when no word follows or the next starts with '-' (but '-' alone
+    is a value: stdin). --text=~/f expands the ~.
   - stdout is only the image: one line per row, exactly W columns (UTF-8,
     ANSI SGR colors), then a newline. No color state crosses lines.
     $b-c gray$0 in braille or ascii emits no escape codes at all.
@@ -618,11 +626,11 @@ $hExamples:$0
   $bhype$0 logo.png -m ascii -c gray    $d# plain ASCII, no escape codes$0
   $bhype$0 logo.png -w 80 > logo.ans    $d# save now, show later with cat$0
   $bhype$0 -l frame.png icon.png        $d# icon centered over frame$0
-  $bhype$0 logo.png --text=chapter.txt  $d# the image drawn in a book's words$0
+  $bhype$0 logo.png --text chapter.txt  $d# the image drawn in a book's words$0
   $bfortune$0 | $bhype$0 logo.png --text    $d# ...or in piped text$0
   $bhype$0 photo.jpg -w 200 --svg --light > print.svg  $d# vector art to print$0
-  $bhype$0 ink.png --svg --text=book.txt --mask MASK\\nTHIS > scroll.svg
-  $bhype$0 ink.png --svg --text=sutra.txt --lang ja --vertical > scroll.svg
+  $bhype$0 ink.png --svg --text book.txt --mask MASK\\nTHIS > scroll.svg
+  $bhype$0 ink.png --svg --text sutra.txt --lang ja --vertical > scroll.svg
 ";
 
 fn print_help(color: ColorMode, light: bool) {
@@ -831,34 +839,34 @@ mod tests {
             &["img.png", "--text=t.txt", "-m", "block"],
             "ascii mode only",
         );
-        // No file, or "-": stdin. The next word is never taken, even before
-        // the image.
+        // The file may follow after a space, wherever the image is.
+        for a in [
+            &["img.png", "--text", "t.txt"][..],
+            &["--text", "t.txt", "img.png"],
+        ] {
+            let opts = parse_args(&args(a), ColorMode::True).unwrap();
+            assert_eq!(opts.text.as_deref(), Some("t.txt"));
+            assert_eq!(opts.images, ["img.png"]);
+        }
+        // No file (last, or an option next), or "-": stdin.
         for a in [
             &["img.png", "--text"][..],
             &["img.png", "--text", "-w", "40"],
+            &["img.png", "--text", "-"],
+            &["--text", "-", "img.png"],
             &["--text=-", "img.png"],
-            &["--text", "img.png"],
         ] {
             let opts = parse_args(&args(a), ColorMode::True).unwrap();
             assert_eq!(opts.text.as_deref(), Some("-"));
             assert_eq!(opts.images, ["img.png"]);
         }
-        // A file after a space is not the text's but a second image, with a
-        // hint, as other tools differ: wherever the real image is.
+        // The next word is the file even if stdin was meant: then no image
+        // is left, and the error says why.
         expect_err(
-            &["img.png", "--text", "t.txt"],
-            "unexpected argument 't.txt' (did you mean --text=t.txt?)",
+            &["--text", "img.png"],
+            "no image specified (--text took 'img.png' as its file; \
+             for stdin, put --text last or use --text -)",
         );
-        expect_err(
-            &["--text", "t.txt", "img.png"],
-            "unexpected argument 'img.png' (did you mean --text=t.txt?)",
-        );
-        expect_err(
-            &["img.png", "--text", "-"],
-            "unknown option '-' (did you mean --text=-?)",
-        );
-        // Without a bare --text before it, no hint.
-        expect_err(&["a.png", "b.png"], "use --layer");
         expect_err(&["img.png", "--text="], "missing value for --text");
         // A leading ~/ is expanded, as the shell leaves it after '='.
         let home = std::env::var("HOME").unwrap();
@@ -918,22 +926,24 @@ mod tests {
         expect_err(&["img.png", "--svg=fill"], "--svg takes no value");
         // --tint: off unless given, 50 without a number.
         assert_eq!(opts.tint, 0);
-        let opts = parse_args(&args(&["--svg", "--tint", "img.png"]), ColorMode::True).unwrap();
-        assert_eq!(
-            (opts.tint, &opts.images[..]),
-            (50, &["img.png".to_string()][..])
-        );
-        let opts = parse_args(&args(&["--svg", "--tint=30", "x.png"]), ColorMode::True).unwrap();
-        assert_eq!(opts.tint, 30);
+        for a in [
+            &["img.png", "--svg", "--tint"][..],
+            &["img.png", "--tint", "--svg"],
+        ] {
+            assert_eq!(parse_args(&args(a), ColorMode::True).unwrap().tint, 50);
+        }
+        for a in [
+            &["--svg", "--tint=30", "x.png"][..],
+            &["--svg", "--tint", "30", "x.png"],
+        ] {
+            assert_eq!(parse_args(&args(a), ColorMode::True).unwrap().tint, 30);
+        }
         expect_err(&["img.png", "--svg", "--tint=101"], "0-100");
         expect_err(
             &["img.png", "--svg", "--tint=x"],
             "invalid number for --tint",
         );
-        expect_err(
-            &["img.png", "--svg", "--tint", "30"],
-            "unexpected argument '30' (did you mean --tint=30?)",
-        );
+        expect_err(&["--svg", "--tint", "img.png"], "invalid number for --tint");
         expect_err(&["img.png", "--tint"], "--svg only");
     }
 
