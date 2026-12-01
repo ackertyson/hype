@@ -12,6 +12,7 @@ compile_error!("enable at least one image format feature (png, jpeg, gif, webp, 
 mod cjk;
 mod color;
 mod decode;
+mod image;
 #[cfg(feature = "svg")]
 mod recursive;
 mod render;
@@ -21,8 +22,10 @@ mod svg;
 mod term;
 mod text;
 
+use color::Rgb;
+use image::Image;
 use render::ColorMode;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::process;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -30,19 +33,12 @@ const LOGO: &[u8] = include_bytes!("../banana.png");
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let opts = parse_args(&args, detect_color_support()).unwrap_or_else(|e| fail(&e));
-
-    if opts.help {
-        print_help(opts.color, opts.light);
-        return;
-    }
-    if opts.version {
-        emit(format!("hype {VERSION}\n").as_bytes());
-        return;
-    }
-    if opts.images.is_empty() {
-        fail("no image specified (use -h for help)");
-    }
+    let opts = match parse_args(&args, detect_color_support()) {
+        Ok(Command::Render(opts)) => opts,
+        Ok(Command::Help { color, light }) => return print_help(color, light),
+        Ok(Command::Version) => return emit(format!("hype {VERSION}\n").as_bytes()),
+        Err(e) => fail(&e),
+    };
 
     // Read before the image is decoded, so a bad text fails fast.
     let text = opts.text.as_deref().map(read_text);
@@ -71,7 +67,7 @@ fn read_text(path: &str) -> (Vec<u8>, String) {
         return (bytes, format!("'{path}'"));
     }
     // Waiting on keyboard input would look like a hang.
-    if term::is_tty(0) {
+    if std::io::stdin().is_terminal() {
         fail("--text reads stdin, but stdin is a terminal (pipe text in, or give a file)");
     }
     let mut bytes = Vec::new();
@@ -94,17 +90,18 @@ fn prepare(
 
 /// The first image at its output size, with any further ones (`--layer`)
 /// each fit inside it, centered, and composited over it in order.
-fn load_image(opts: &Opts) -> decode::Image {
-    let (base, layers) = opts.images.split_first().expect("main checks for an image");
+fn load_image(opts: &Opts) -> Image {
+    let (base, layers) = opts
+        .images
+        .split_first()
+        .expect("parse_args requires an image");
     let term_width = term::width().unwrap_or(80);
     let mut img = open(base, |img_w, img_h| {
         target_size(opts.width, opts.height, term_width, img_w, img_h)
     });
     let (w, h) = (img.width, img.height);
     for path in layers {
-        let layer = open(path, |img_w, img_h| fit_size(w, h, img_w, img_h));
-        let (x0, y0) = ((w - layer.width) / 2, (h - layer.height) / 2);
-        render::overlay(&mut img.pixels, w, &layer.pixels, layer.width, x0, y0);
+        img.overlay(&open(path, |img_w, img_h| fit_size(w, h, img_w, img_h)));
     }
     img
 }
@@ -120,15 +117,17 @@ fn backdrop(opts: &Opts) -> render::Backdrop {
 fn text_art(opts: &Opts, text: Option<(Vec<u8>, String)>) -> Vec<u8> {
     // A terminal draws any full-width character.
     let text = text.map(|t| prepare(opts, t, |_| true));
-    let mut img = load_image(opts);
-    let (w, h, px) = (img.width, img.height, &mut img.pixels);
-    let (bd, mut out) = (backdrop(opts), Vec::with_capacity(w * h * 12));
+    let img = &mut load_image(opts);
+    let (bd, mut out) = (
+        backdrop(opts),
+        Vec::with_capacity(img.width * img.height * 12),
+    );
     match opts.mode {
-        Mode::Block => render::render_block(px, w, h, opts.color, bd, &mut out),
-        Mode::Braille => render::render_braille(px, w, h, opts.color, opts.threshold, bd, &mut out),
+        Mode::Block => render::render_block(img, opts.color, bd, &mut out),
+        Mode::Braille => render::render_braille(img, opts.color, opts.threshold, bd, &mut out),
         Mode::Ascii => match &text {
-            Some(t) => render::render_text(px, w, h, opts.color, bd, t, &mut out),
-            None => render::render_ascii(px, w, h, opts.color, bd, &mut out),
+            Some(t) => render::render_text(img, opts.color, bd, t, &mut out),
+            None => render::render_ascii(img, opts.color, bd, &mut out),
         },
     }
     out
@@ -177,7 +176,7 @@ fn svg_out(_: &Opts, _: Option<(Vec<u8>, String)>) -> Vec<u8> {
     unreachable!("parse_args rejects --svg without the svg feature");
 }
 
-fn open(path: &str, size: impl Fn(usize, usize) -> (usize, usize)) -> decode::Image {
+fn open(path: &str, size: impl Fn(usize, usize) -> (usize, usize)) -> Image {
     decode::load(path, size).unwrap_or_else(|e| fail(&format!("cannot open '{path}': {e}")))
 }
 
@@ -239,7 +238,7 @@ struct Opts {
     mode: Mode,
     color: ColorMode,
     threshold: u8,
-    bg: Option<(u8, u8, u8)>,
+    bg: Option<Rgb>,
     light: bool,
     text: Option<String>,
     /// `--vertical`: text set in columns.
@@ -250,8 +249,18 @@ struct Opts {
     tint: u32,
     /// `--mask`: text the SVG is drawn only inside, lines as given.
     mask: Option<String>,
-    help: bool,
-    version: bool,
+}
+
+/// What the arguments ask for.
+enum Command {
+    /// The help, styled for the color mode and background asked for.
+    Help {
+        color: ColorMode,
+        light: bool,
+    },
+    Version,
+    /// Draw an image: there is at least one.
+    Render(Opts),
 }
 
 /// Detect terminal color support from environment variables.
@@ -266,7 +275,7 @@ fn detect_color_support() -> ColorMode {
     ColorMode::Ansi256
 }
 
-fn parse_args(args: &[String], default_color: ColorMode) -> Result<Opts, String> {
+fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, String> {
     let mut opts = Opts {
         images: Vec::new(),
         layer: false,
@@ -283,9 +292,8 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Opts, String>
         lang: None,
         tint: 0,
         mask: None,
-        help: false,
-        version: false,
     };
+    let (mut help, mut version) = (false, false);
     let mut mode = None;
     let mut color = None;
     let mut threshold_given = false;
@@ -302,8 +310,8 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Opts, String>
             _ => (args[i].as_str(), None),
         };
         match name {
-            "-h" | "--help" | "help" => opts.help = true,
-            "-v" | "--version" => opts.version = true,
+            "-h" | "--help" | "help" => help = true,
+            "-v" | "--version" => version = true,
             "-l" | "--layer" => opts.layer = true,
             "-w" | "--width" => {
                 let val = take(args, &mut i, &mut inline, "width")?;
@@ -445,17 +453,23 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Opts, String>
             "unexpected argument '{extra}' (use --layer to overlay images)"
         ));
     }
-    if let Some(word) = text_word
-        && opts.images.is_empty()
-        && !opts.help
-        && !opts.version
-    {
-        return Err(format!(
-            "no image specified (--text took '{word}' as its file; \
-             for stdin, put --text last or use --text -)"
-        ));
+    if help {
+        let (color, light) = (opts.color, opts.light);
+        return Ok(Command::Help { color, light });
     }
-    Ok(opts)
+    if version {
+        return Ok(Command::Version);
+    }
+    if opts.images.is_empty() {
+        return Err(match text_word {
+            Some(word) => format!(
+                "no image specified (--text took '{word}' as its file; \
+                 for stdin, put --text last or use --text -)"
+            ),
+            None => "no image specified (use -h for help)".into(),
+        });
+    }
+    Ok(Command::Render(opts))
 }
 
 /// `path` with a leading `~/` expanded to $HOME. Shells expand `~` only at
@@ -507,10 +521,10 @@ fn parse_num<T: std::str::FromStr>(val: &str, name: &str) -> Result<T, String> {
         .map_err(|_| format!("invalid number for --{name}: '{val}'"))
 }
 
-fn parse_bg(s: &str) -> Result<(u8, u8, u8), String> {
+fn parse_bg(s: &str) -> Result<Rgb, String> {
     match s {
-        "black" => Ok((0, 0, 0)),
-        "white" => Ok((255, 255, 255)),
+        "black" => Ok(Rgb::BLACK),
+        "white" => Ok(Rgb::WHITE),
         _ => {
             let parts: Vec<&str> = s.split(',').collect();
             if parts.len() != 3 {
@@ -525,7 +539,7 @@ fn parse_bg(s: &str) -> Result<(u8, u8, u8), String> {
             let b = parts[2]
                 .parse::<u8>()
                 .map_err(|_| format!("invalid bg blue: '{}'", parts[2]))?;
-            Ok((r, g, b))
+            Ok(Rgb { r, g, b })
         }
     }
 }
@@ -636,7 +650,7 @@ $hExamples:$0
 fn print_help(color: ColorMode, light: bool) {
     // Styling and the logo are for humans at a terminal; captured output
     // (an agent or script) gets the same text without escape codes.
-    let fancy = term::is_tty(1) && std::env::var_os("NO_COLOR").is_none();
+    let fancy = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let formats: Vec<&str> = [
         ("PNG", cfg!(feature = "png")),
         ("JPEG", cfg!(feature = "jpeg")),
@@ -717,9 +731,8 @@ fn logo(cols: usize, rows: usize, color: ColorMode, bd: render::Backdrop) -> Opt
         }
     })
     .ok()?;
-    let (w, h) = (img.width, img.height);
     let mut out = Vec::new();
-    render::render_block(&mut img.pixels, w, h, color, bd, &mut out);
+    render::render_block(&mut img, color, bd, &mut out);
     String::from_utf8(out).ok()
 }
 
@@ -742,14 +755,26 @@ mod tests {
         strs.iter().map(|s| s.to_string()).collect()
     }
 
+    /// `parse_args`, for arguments that draw an image.
+    fn parse(a: &[String], color: ColorMode) -> Result<Opts, String> {
+        parse_args(a, color).map(|c| match c {
+            Command::Render(opts) => opts,
+            _ => panic!("{a:?} doesn't draw an image"),
+        })
+    }
+
     #[test]
     fn parse_args_image_only() {
         let a = args(&["photo.png"]);
-        let opts = parse_args(&a, ColorMode::True).unwrap();
+        let opts = parse(&a, ColorMode::True).unwrap();
         assert_eq!(opts.images, ["photo.png"]);
-        assert!(!opts.help);
-        assert!(!opts.version);
         assert!(!opts.light);
+    }
+
+    #[test]
+    fn parse_args_needs_an_image() {
+        expect_err(&[], "no image specified (use -h for help)");
+        expect_err(&["-w", "40"], "no image specified (use -h for help)");
     }
 
     #[test]
@@ -758,14 +783,14 @@ mod tests {
             "img.jpg", "-w", "120", "-H", "40", "-m", "braille", "-c", "256", "-t", "100", "-b",
             "white", "--light",
         ]);
-        let opts = parse_args(&a, ColorMode::True).unwrap();
+        let opts = parse(&a, ColorMode::True).unwrap();
         assert!(opts.light);
         assert_eq!(opts.width, Some(120));
         assert_eq!(opts.height, Some(40));
         assert!(matches!(opts.mode, Mode::Braille));
         assert_eq!(opts.color, ColorMode::Ansi256);
         assert_eq!(opts.threshold, 100);
-        assert_eq!(opts.bg, Some((255, 255, 255)));
+        assert_eq!(opts.bg, Some(Rgb::WHITE));
     }
 
     #[test]
@@ -779,11 +804,20 @@ mod tests {
 
     #[test]
     fn parse_args_help_and_version() {
-        let a = args(&["-h"]);
-        assert!(parse_args(&a, ColorMode::True).unwrap().help);
-
+        // Neither needs an image; help is styled as asked.
+        let a = args(&["-h", "--light", "-c", "gray"]);
+        assert!(matches!(
+            parse_args(&a, ColorMode::True),
+            Ok(Command::Help {
+                color: ColorMode::Gray,
+                light: true
+            })
+        ));
         let a = args(&["--version"]);
-        assert!(parse_args(&a, ColorMode::True).unwrap().version);
+        assert!(matches!(
+            parse_args(&a, ColorMode::True),
+            Ok(Command::Version)
+        ));
     }
 
     fn expect_err(a: &[&str], needle: &str) {
@@ -820,7 +854,7 @@ mod tests {
             &["-l", "a.png", "b.png", "c.png"][..],
             &["a.png", "b.png", "c.png", "--layer"],
         ] {
-            let opts = parse_args(&args(a), ColorMode::True).unwrap();
+            let opts = parse(&args(a), ColorMode::True).unwrap();
             assert_eq!(opts.images, ["a.png", "b.png", "c.png"]);
         }
     }
@@ -831,7 +865,7 @@ mod tests {
             &["img.png", "--text=t.txt"][..],
             &["--text=t.txt", "-m", "ascii", "img.png"],
         ] {
-            let opts = parse_args(&args(a), ColorMode::True).unwrap();
+            let opts = parse(&args(a), ColorMode::True).unwrap();
             assert!(matches!(opts.mode, Mode::Ascii));
             assert_eq!(opts.text.as_deref(), Some("t.txt"));
         }
@@ -844,7 +878,7 @@ mod tests {
             &["img.png", "--text", "t.txt"][..],
             &["--text", "t.txt", "img.png"],
         ] {
-            let opts = parse_args(&args(a), ColorMode::True).unwrap();
+            let opts = parse(&args(a), ColorMode::True).unwrap();
             assert_eq!(opts.text.as_deref(), Some("t.txt"));
             assert_eq!(opts.images, ["img.png"]);
         }
@@ -856,7 +890,7 @@ mod tests {
             &["--text", "-", "img.png"],
             &["--text=-", "img.png"],
         ] {
-            let opts = parse_args(&args(a), ColorMode::True).unwrap();
+            let opts = parse(&args(a), ColorMode::True).unwrap();
             assert_eq!(opts.text.as_deref(), Some("-"));
             assert_eq!(opts.images, ["img.png"]);
         }
@@ -870,9 +904,9 @@ mod tests {
         expect_err(&["img.png", "--text="], "missing value for --text");
         // A leading ~/ is expanded, as the shell leaves it after '='.
         let home = std::env::var("HOME").unwrap();
-        let opts = parse_args(&args(&["--text=~/t.txt", "img.png"]), ColorMode::True).unwrap();
+        let opts = parse(&args(&["--text=~/t.txt", "img.png"]), ColorMode::True).unwrap();
         assert_eq!(opts.text, Some(format!("{home}/t.txt")));
-        let opts = parse_args(&args(&["--text=a~/t.txt", "img.png"]), ColorMode::True).unwrap();
+        let opts = parse(&args(&["--text=a~/t.txt", "img.png"]), ColorMode::True).unwrap();
         assert_eq!(opts.text.as_deref(), Some("a~/t.txt"));
     }
 
@@ -887,28 +921,28 @@ mod tests {
             "--bg=1,2,3",
             "img.png",
         ]);
-        let opts = parse_args(&a, ColorMode::True).unwrap();
+        let opts = parse(&a, ColorMode::True).unwrap();
         assert_eq!((opts.width, opts.height), (Some(120), Some(40)));
         assert!(opts.mode == Mode::Braille);
         assert_eq!(opts.color, ColorMode::Ansi256);
         assert_eq!(opts.threshold, 100);
-        assert_eq!(opts.bg, Some((1, 2, 3)));
+        assert_eq!(opts.bg, Some(Rgb { r: 1, g: 2, b: 3 }));
         let a = args(&["--mode=ascii", "img.png"]);
-        assert!(parse_args(&a, ColorMode::True).unwrap().mode == Mode::Ascii);
+        assert!(parse(&a, ColorMode::True).unwrap().mode == Mode::Ascii);
         // Only long options take '='; flags take no value at all.
         expect_err(&["img.png", "-w=40"], "unknown option '-w=40'");
         expect_err(&["img.png", "--light=yes"], "--light takes no value");
         expect_err(&["img.png", "--width="], "missing value for --width");
         expect_err(&["img.png", "--bogus=1"], "unknown option '--bogus'");
         // A file name may contain '='.
-        let opts = parse_args(&args(&["a=b.png"]), ColorMode::True).unwrap();
+        let opts = parse(&args(&["a=b.png"]), ColorMode::True).unwrap();
         assert_eq!(opts.images, ["a=b.png"]);
     }
 
     #[cfg(feature = "svg")]
     #[test]
     fn parse_args_svg() {
-        let opts = parse_args(&args(&["img.png", "--svg"]), ColorMode::Ansi256).unwrap();
+        let opts = parse(&args(&["img.png", "--svg"]), ColorMode::Ansi256).unwrap();
         assert!(opts.svg);
         // Ascii by default, and full color rather than the terminal's.
         assert!(opts.mode == Mode::Ascii);
@@ -918,7 +952,7 @@ mod tests {
         let a = args(&[
             "--svg", "img.png", "-m", "braille", "-c", "gray", "-t", "60",
         ]);
-        let opts = parse_args(&a, ColorMode::True).unwrap();
+        let opts = parse(&a, ColorMode::True).unwrap();
         assert!(opts.mode == Mode::Braille);
         assert_eq!(opts.color, ColorMode::Gray);
         assert_eq!(opts.threshold, 60);
@@ -930,13 +964,13 @@ mod tests {
             &["img.png", "--svg", "--tint"][..],
             &["img.png", "--tint", "--svg"],
         ] {
-            assert_eq!(parse_args(&args(a), ColorMode::True).unwrap().tint, 50);
+            assert_eq!(parse(&args(a), ColorMode::True).unwrap().tint, 50);
         }
         for a in [
             &["--svg", "--tint=30", "x.png"][..],
             &["--svg", "--tint", "30", "x.png"],
         ] {
-            assert_eq!(parse_args(&args(a), ColorMode::True).unwrap().tint, 30);
+            assert_eq!(parse(&args(a), ColorMode::True).unwrap().tint, 30);
         }
         expect_err(&["img.png", "--svg", "--tint=101"], "0-100");
         expect_err(
@@ -951,9 +985,9 @@ mod tests {
     #[test]
     fn mask_is_svg_text_of_nonempty_lines() {
         let a = args(&["img.png", "--svg", "--mask", "SOME\nPHRASE"]);
-        let opts = parse_args(&a, ColorMode::True).unwrap();
+        let opts = parse(&a, ColorMode::True).unwrap();
         assert_eq!(opts.mask.as_deref(), Some("SOME\nPHRASE"));
-        let opts = parse_args(&args(&["img.png", "--svg", "--mask=Hi"]), ColorMode::True);
+        let opts = parse(&args(&["img.png", "--svg", "--mask=Hi"]), ColorMode::True);
         assert_eq!(opts.unwrap().mask.as_deref(), Some("Hi"));
         expect_err(&["img.png", "--mask", "Hi"], "--svg only");
         expect_err(&["img.png", "--svg", "--mask"], "missing value");
@@ -965,9 +999,9 @@ mod tests {
 
     #[test]
     fn parse_args_vertical() {
-        let opts = parse_args(&args(&["img.png", "--text", "--vertical"]), ColorMode::True);
+        let opts = parse(&args(&["img.png", "--text", "--vertical"]), ColorMode::True);
         assert!(opts.unwrap().vertical);
-        let opts = parse_args(&args(&["img.png", "--text"]), ColorMode::True).unwrap();
+        let opts = parse(&args(&["img.png", "--text"]), ColorMode::True).unwrap();
         assert!(!opts.vertical);
         expect_err(&["img.png", "--vertical"], "--text only");
         expect_err(&["img.png", "--text", "--vertical=yes"], "takes no value");
@@ -978,11 +1012,11 @@ mod tests {
     fn parse_args_lang() {
         for (val, lang) in [("ja", Lang::Ja), ("zh", Lang::Zh)] {
             let a = args(&["img.png", "--svg", "--text", "--lang", val]);
-            assert_eq!(parse_args(&a, ColorMode::True).unwrap().lang, Some(lang));
+            assert_eq!(parse(&a, ColorMode::True).unwrap().lang, Some(lang));
             let a = args(&["img.png", "--svg", "--text", &format!("--lang={val}")]);
-            assert_eq!(parse_args(&a, ColorMode::True).unwrap().lang, Some(lang));
+            assert_eq!(parse(&a, ColorMode::True).unwrap().lang, Some(lang));
         }
-        let opts = parse_args(&args(&["img.png", "--svg", "--text"]), ColorMode::True).unwrap();
+        let opts = parse(&args(&["img.png", "--svg", "--text"]), ColorMode::True).unwrap();
         assert_eq!(opts.lang, None);
         expect_err(
             &["img.png", "--svg", "--text", "--lang", "ko"],
@@ -1034,21 +1068,22 @@ mod tests {
     #[test]
     fn parse_args_default_color_mode_preserved() {
         let a = args(&["img.png"]);
-        let opts = parse_args(&a, ColorMode::Ansi256).unwrap();
+        let opts = parse(&a, ColorMode::Ansi256).unwrap();
         assert_eq!(opts.color, ColorMode::Ansi256);
     }
 
     #[test]
     fn parse_bg_named() {
-        assert_eq!(parse_bg("black"), Ok((0, 0, 0)));
-        assert_eq!(parse_bg("white"), Ok((255, 255, 255)));
+        assert_eq!(parse_bg("black"), Ok(Rgb::BLACK));
+        assert_eq!(parse_bg("white"), Ok(Rgb::WHITE));
     }
 
     #[test]
     fn parse_bg_rgb() {
-        assert_eq!(parse_bg("10,20,30"), Ok((10, 20, 30)));
-        assert_eq!(parse_bg("0,0,0"), Ok((0, 0, 0)));
-        assert_eq!(parse_bg("255,255,255"), Ok((255, 255, 255)));
+        let (r, g, b) = (10, 20, 30);
+        assert_eq!(parse_bg("10,20,30"), Ok(Rgb { r, g, b }));
+        assert_eq!(parse_bg("0,0,0"), Ok(Rgb::BLACK));
+        assert_eq!(parse_bg("255,255,255"), Ok(Rgb::WHITE));
     }
 
     #[test]

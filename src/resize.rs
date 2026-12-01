@@ -1,4 +1,4 @@
-use crate::render::Pixel;
+use crate::color::Pixel;
 
 /// Streaming two-stage resampler: an exact integer box pre-reduction
 /// followed by a separable Lanczos3 filter.
@@ -44,19 +44,30 @@ impl Resampler {
         }
     }
 
-    /// Feed the next source row, in RGBA8 order.
-    pub fn push_row(&mut self, rgba: &[u8]) {
+    /// Feed the next source row: `CH` interleaved 8-bit channels per pixel
+    /// (1 gray, 2 gray and alpha, 3 RGB, 4 RGBA), read as they are rather
+    /// than first expanded to RGBA (which took ~15% of a large JPEG's time).
+    pub fn push_row<const CH: usize>(&mut self, row: &[u8]) {
         if self.y >= self.in_h {
             return;
         }
         self.y += 1;
 
-        for (bin, chunk) in self.bins.iter_mut().zip(rgba.chunks(self.kx * 4)) {
-            for p in chunk.as_chunks::<4>().0 {
-                let a = p[3] as u32;
-                bin[0] += p[0] as u32 * a;
-                bin[1] += p[1] as u32 * a;
-                bin[2] += p[2] as u32 * a;
+        for (bin, chunk) in self.bins.iter_mut().zip(row.chunks(self.kx * CH)) {
+            for p in chunk.as_chunks::<CH>().0 {
+                let (r, g, b) = if CH < 3 {
+                    (p[0], p[0], p[0])
+                } else {
+                    (p[0], p[1], p[2])
+                };
+                let a = if matches!(CH, 2 | 4) {
+                    p[CH - 1] as u32
+                } else {
+                    255
+                };
+                bin[0] += r as u32 * a;
+                bin[1] += g as u32 * a;
+                bin[2] += b as u32 * a;
                 bin[3] += a;
             }
         }
@@ -293,7 +304,7 @@ mod tests {
         let mut r = Resampler::new(w, h, ow, oh);
         let row: Vec<u8> = px.iter().copied().cycle().take(w * 4).collect();
         for _ in 0..h {
-            r.push_row(&row);
+            r.push_row::<4>(&row);
         }
         r.finish()
     }
@@ -312,7 +323,7 @@ mod tests {
         assert!(r.kx > 1 && r.ky > 1);
         let row: Vec<u8> = [30, 60, 90, 128].repeat(1000);
         for _ in 0..999 {
-            r.push_row(&row);
+            r.push_row::<4>(&row);
         }
         for p in r.finish() {
             assert_eq!((p.r, p.g, p.b, p.a), (30, 60, 90, 128));
@@ -332,7 +343,7 @@ mod tests {
         let src: Vec<u8> = (0..w * h * 4).map(|i| (i * 13 % 256) as u8 | 1).collect();
         let mut r = Resampler::new(w, h, w, h);
         for row in src.chunks_exact(w * 4) {
-            r.push_row(row);
+            r.push_row::<4>(row);
         }
         let out = r.finish();
         for (i, p) in out.iter().enumerate() {
@@ -349,7 +360,7 @@ mod tests {
     fn transparent_pixels_do_not_bleed_color() {
         // Opaque red next to fully transparent "white": edge must stay red.
         let mut r = Resampler::new(4, 1, 2, 1);
-        r.push_row(&[
+        r.push_row::<4>(&[
             255, 0, 0, 255, 255, 0, 0, 255, 255, 255, 255, 0, 255, 255, 255, 0,
         ]);
         let out = r.finish();

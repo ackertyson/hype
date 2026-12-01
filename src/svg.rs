@@ -15,14 +15,14 @@
 //! vertical text.
 
 use crate::cjk::Font;
-use crate::color::{ansi256_rgb, nearest_ansi256};
-use crate::decode::Image;
+use crate::color::{Pixel, Rgb, ansi256_rgb, nearest_ansi256};
+use crate::image::Image;
 // RAMP is the density ramp of all weights, as `render::GLYPHS` is for the
 // terminal; OTHER and ITALICS are every other printable glyph at each
 // weight, upright and italic, for `--text`. TRANSFORM maps outlines onto the
 // 1×2 cell, precomputed as text: formatting floats here added 13 KB of code.
 use crate::recursive::{HEAVY_INK, ITALIC_PATHS, ITALICS, OTHER, PATHS, RAMP, TRANSFORM, WEIGHTS};
-use crate::render::{self, Backdrop, ColorMode, Pixel, Rgb};
+use crate::render::{self, Backdrop, ColorMode};
 use crate::text::{Placed, Text};
 use std::io::Write;
 
@@ -69,6 +69,43 @@ const fn letter_inks(ramp: &[Glyph]) -> LetterInks {
     (sums, thin)
 }
 
+/// Coverage of each visible ASCII glyph ('!' to '~'), indexed by
+/// `ch - b'!'` and weight: `--text` looks one up per character, and
+/// searching the generated tables for it took ~12% of the run.
+type ByChar = [[[u8; 8]; WEIGHTS.len()]; 94];
+static UPRIGHT: ByChar = by_char(&[&RAMP, &OTHER]);
+static ITALIC: ByChar = by_char(&[&ITALICS]);
+
+/// `ByChar` from `tables`, which must together hold every visible glyph at
+/// every weight (checked at compile time).
+const fn by_char(tables: &[&[Glyph]]) -> ByChar {
+    let mut out = [[[0; 8]; WEIGHTS.len()]; 94];
+    let mut found = [[false; WEIGHTS.len()]; 94];
+    let mut t = 0;
+    while t < tables.len() {
+        let mut i = 0;
+        while i < tables[t].len() {
+            let ((ch, w), cov) = tables[t][i];
+            if ch != b' ' {
+                out[(ch - b'!') as usize][w as usize] = cov;
+                found[(ch - b'!') as usize][w as usize] = true;
+            }
+            i += 1;
+        }
+        t += 1;
+    }
+    let mut c = 0;
+    while c < 94 {
+        let mut w = 0;
+        while w < WEIGHTS.len() {
+            assert!(found[c][w], "a visible glyph is missing at some weight");
+            w += 1;
+        }
+        c += 1;
+    }
+    out
+}
+
 /// Braille dot radius, in cells (a subpixel is 0.5 across).
 const DOT_R: &str = "0.22";
 /// A dot's coverage of its subpixel, of 255: π·0.22² / 0.5².
@@ -107,8 +144,12 @@ fn tint(sub: &[Pixel], cov: &[u8], ink: Rgb, strength: u32) -> Option<Rgb> {
         let deficit = want.saturating_sub(covered * ink as u32) / open;
         deficit.min(ink as u32 * strength / 100) as u8
     };
-    let t = (ch(|p| p.r, ink.0), ch(|p| p.g, ink.1), ch(|p| p.b, ink.2));
-    (t != (0, 0, 0)).then_some(t)
+    let t = Rgb {
+        r: ch(|p| p.r, ink.r),
+        g: ch(|p| p.g, ink.g),
+        b: ch(|p| p.b, ink.b),
+    };
+    (t != Rgb::BLACK).then_some(t)
 }
 
 /// A glyph by its (character, weight index), upright or italic, a
@@ -168,14 +209,10 @@ impl Style<'_> {
     /// Gray draws everything in one ink color, as the terminal modes then
     /// emit no color at all.
     fn ink(&self, c: Rgb) -> Option<Rgb> {
-        let c = if self.backdrop.light {
-            (255 - c.0, 255 - c.1, 255 - c.2)
-        } else {
-            c
-        };
+        let c = if self.backdrop.light { c.inverted() } else { c };
         match self.color {
             ColorMode::True => Some(c),
-            ColorMode::Ansi256 => Some(ansi256_rgb(nearest_ansi256(c.0, c.1, c.2))),
+            ColorMode::Ansi256 => Some(ansi256_rgb(nearest_ansi256(c))),
             ColorMode::Gray => None,
         }
     }
@@ -184,13 +221,12 @@ impl Style<'_> {
     /// the tint is gray.
     fn shade(&self, sub: &[Pixel], cov: &[u8], c: Rgb) -> Option<Rgb> {
         if self.color == ColorMode::Gray {
-            let t = tint(sub, cov, (255, 255, 255), self.tint)?;
-            let l = ((crate::color::lum1000(t.0, t.1, t.2) + 500) / 1000) as u8;
+            let t = tint(sub, cov, Rgb::WHITE, self.tint)?;
             let gray = Style {
                 color: ColorMode::True,
                 ..*self
             };
-            return gray.ink((l, l, l));
+            return gray.ink(t.to_gray());
         }
         self.ink(tint(sub, cov, c, self.tint)?)
     }
@@ -254,10 +290,10 @@ struct Cells {
 
 impl Cells {
     fn new(img: &Image) -> Self {
-        let cols = img.width / 2;
-        let cells = (0..cols * (img.height / 4))
+        let cols = img.cols();
+        let cells = (0..cols * img.rows())
             .map(|i| {
-                let sub = render::cell(&img.pixels, img.width, i % cols, i / cols);
+                let sub = img.cell(i % cols, i / cols);
                 let &(glyph, cov) = render::ascii_glyph(&sub, &RAMP);
                 (glyph.0 != b' ').then_some(Cell { sub, glyph, cov })
             })
@@ -288,9 +324,9 @@ pub fn ascii(
     font: Option<&Font>,
     out: &mut Vec<u8>,
 ) {
-    render::flatten(&mut img.pixels, style.backdrop);
+    render::flatten(img, style.backdrop);
     let cells = Cells::new(img);
-    let (cols, rows) = (img.width / 2, img.height / 4);
+    let (cols, rows) = (img.cols(), img.rows());
     let mut marks = Vec::new();
     match text {
         None => marks.extend(cells.lit().map(|(col, row, c)| {
@@ -344,19 +380,18 @@ fn text_mark(
 /// the glyph's own ink.
 fn narrow_glyph(ch: u8, italic: bool, cell: &Cell) -> (Shape, Rgb, &'static [u8; 8]) {
     let ((refs, thin), table) = if italic {
-        (&ITALIC_INKS, &ITALICS[..])
+        (&ITALIC_INKS, &ITALIC)
     } else {
-        (&INKS, &OTHER[..])
+        (&INKS, &UPRIGHT)
     };
     let ink = cell.ink();
     let w = (0..WEIGHTS.len())
         .min_by_key(|&w| refs[w].abs_diff(ink))
         .unwrap();
-    // Every printable glyph is measured at each weight and style; all have
-    // some ink.
+    // Every visible glyph is measured at each weight and style (`by_char`
+    // checks); all have some ink.
     let g = (ch, w as u8);
-    let upright = if italic { &[][..] } else { &RAMP[..] };
-    let (_, cov) = upright.iter().chain(table).find(|x| x.0 == g).unwrap();
+    let cov = &table[(ch - b'!') as usize][w];
     let c = render::compensate(render::ink_mean(&cell.sub, cov), cov, refs[w], thin[w]);
     let shape = if italic {
         Shape::Italic(g)
@@ -404,13 +439,13 @@ fn wide_glyph<'a>(
 
 /// Braille mode as SVG: lit dots as circles.
 pub fn braille(img: &mut Image, style: Style, threshold: u8, out: &mut Vec<u8>) {
-    render::flatten(&mut img.pixels, style.backdrop);
+    render::flatten(img, style.backdrop);
     let limit = threshold as u32 * 1000;
-    let (cols, rows) = (img.width / 2, img.height / 4);
+    let (cols, rows) = (img.cols(), img.rows());
     let mut marks = Vec::new();
     for row in 0..rows {
         for col in 0..cols {
-            let sub = render::cell(&img.pixels, img.width, col, row);
+            let sub = img.cell(col, row);
             let mask = render::lit_mask(&sub, limit);
             if mask != 0 {
                 let m = render::mean(&sub, mask);
@@ -554,7 +589,7 @@ fn write(
         // `<use>`, and a mural's worth took 10× longer to open.
         out.extend_from_slice(b"<g shape-rendering=\"crispEdges\">\n");
         for m in marks {
-            if let Some((r, g, b)) = m.tint {
+            if let Some(Rgb { r, g, b }) = m.tint {
                 let (col, y, w) = (m.col, m.row * 2, 1 + m.wide as usize);
                 let _ = writeln!(
                     out,
@@ -569,7 +604,7 @@ fn write(
         let Some(shape) = m.shape else { continue };
         let (id, col, y) = (Id(shape), m.col, m.row * 2);
         let _ = write!(out, "<use href=\"#{id}\" x=\"{col}\" y=\"{y}\"");
-        if let Some((r, g, b)) = m.color {
+        if let Some(Rgb { r, g, b }) = m.color {
             let _ = write!(out, " fill=\"#{r:02x}{g:02x}{b:02x}\"");
         }
         out.extend_from_slice(b"/>\n");
@@ -584,7 +619,9 @@ fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::Pixel;
+
+    /// A solid cell's color, as tests write it.
+    type Tone = (u8, u8, u8);
 
     const DARK: Backdrop = Backdrop {
         bg: None,
@@ -596,7 +633,7 @@ mod tests {
     };
 
     /// A `cols`×1-cell image of solid cells.
-    fn solid(colors: &[Rgb]) -> Image {
+    fn solid(colors: &[Tone]) -> Image {
         let width = colors.len() * 2;
         let pixels = (0..width * 4)
             .map(|i| {
@@ -621,7 +658,7 @@ mod tests {
     }
 
     /// `img` drawn with `text`, full-width characters from the fixture.
-    fn svg_text(img: &[Rgb], color: ColorMode, bd: Backdrop, text: Option<&Text>) -> String {
+    fn svg_text(img: &[Tone], color: ColorMode, bd: Backdrop, text: Option<&Text>) -> String {
         let mut out = Vec::new();
         let font = Font::fixture();
         let style = style(color, bd, 0);
@@ -630,7 +667,7 @@ mod tests {
     }
 
     /// `img` as ascii, or drawn with `text` (horizontal, taken as it is).
-    fn svg_ascii(img: &[Rgb], color: ColorMode, bd: Backdrop, text: Option<&str>) -> String {
+    fn svg_ascii(img: &[Tone], color: ColorMode, bd: Backdrop, text: Option<&str>) -> String {
         let text = text.map(|s| Text::raw(s, false));
         svg_text(img, color, bd, text.as_ref())
     }
@@ -643,7 +680,7 @@ mod tests {
         s.lines().filter(|l| l.starts_with("<path d=")).collect()
     }
 
-    fn svg_tinted(img: &[Rgb], color: ColorMode, text: Option<&str>, pct: u32) -> String {
+    fn svg_tinted(img: &[Tone], color: ColorMode, text: Option<&str>, pct: u32) -> String {
         let mut out = Vec::new();
         let text = text.map(|s| Text::raw(s, false));
         let font = Font::fixture();
@@ -767,7 +804,7 @@ mod tests {
     }
 
     /// A fine gray ramp, black to white.
-    fn gray_ramp() -> Vec<Rgb> {
+    fn gray_ramp() -> Vec<Tone> {
         (0..64u32)
             .map(|i| {
                 let v = (i * 255 / 63) as u8;

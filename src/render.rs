@@ -1,14 +1,6 @@
-use crate::color::{alpha_blend, ansi256_rgb, color_dist, lum1000, nearest_ansi256};
+use crate::color::{Pixel, Rgb, alpha_blend, ansi256_rgb, color_dist, lum1000, nearest_ansi256};
+use crate::image::Image;
 use crate::text::{Placed, Text, vertical_form};
-
-/// Pixel with RGBA.
-#[derive(Clone, Copy)]
-pub struct Pixel {
-    pub r: u8,
-    pub g: u8,
-    pub b: u8,
-    pub a: u8,
-}
 
 /// Color output mode.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,7 +14,7 @@ pub enum ColorMode {
 #[derive(Clone, Copy)]
 pub struct Backdrop {
     /// Flatten transparency onto this color (`--bg`).
-    pub bg: Option<(u8, u8, u8)>,
+    pub bg: Option<Rgb>,
     /// The background is light (`--light`: a light terminal theme, or
     /// paper) rather than the usual dark.
     pub light: bool,
@@ -31,11 +23,12 @@ pub struct Backdrop {
 impl Backdrop {
     /// The assumed background color.
     pub(crate) fn paper(self) -> Rgb {
-        if self.light {
-            (255, 255, 255)
-        } else {
-            (0, 0, 0)
-        }
+        if self.light { Rgb::WHITE } else { Rgb::BLACK }
+    }
+
+    /// What transparency is flattened onto: `--bg`, else the paper.
+    fn flat(self) -> Rgb {
+        self.bg.unwrap_or(self.paper())
     }
 }
 
@@ -64,19 +57,12 @@ impl Sgr {
 
     /// Reduce a color to what is actually emitted, so colors that map to the
     /// same 256-color index are not re-sent.
-    fn key(&self, (r, g, b): (u8, u8, u8)) -> u32 {
-        let (r, g, b) = if self.invert {
-            (255 - r, 255 - g, 255 - b)
-        } else {
-            (r, g, b)
-        };
+    fn key(&self, c: Rgb) -> u32 {
+        let c = if self.invert { c.inverted() } else { c };
         match self.mode {
-            ColorMode::True => (r as u32) << 16 | (g as u32) << 8 | b as u32,
-            ColorMode::Ansi256 => nearest_ansi256(r, g, b) as u32,
-            ColorMode::Gray => {
-                let l = ((lum1000(r, g, b) + 500) / 1000) as u8;
-                nearest_ansi256(l, l, l) as u32
-            }
+            ColorMode::True => (c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32,
+            ColorMode::Ansi256 => nearest_ansi256(c) as u32,
+            ColorMode::Gray => nearest_ansi256(c.to_gray()) as u32,
         }
     }
 
@@ -97,25 +83,26 @@ impl Sgr {
         }
         out.extend_from_slice(b"\x1b[");
         if let Some(f) = fg {
-            self.param(out, b"38", f);
+            self.param(out, b"38", b"39", f);
             self.fg = f;
         }
         if let Some(b) = bg {
             if fg.is_some() {
                 out.push(b';');
             }
-            self.param(out, b"48", b);
+            self.param(out, b"48", b"49", b);
             self.bg = b;
         }
         out.push(b'm');
     }
 
-    fn param(&self, out: &mut Vec<u8>, layer: &[u8], key: u32) {
+    /// One layer's parameters: `set` and the color, or `reset` for `DEFAULT`.
+    fn param(&self, out: &mut Vec<u8>, set: &[u8], reset: &[u8], key: u32) {
         if key == DEFAULT {
-            out.extend_from_slice(if layer == b"38" { b"39" } else { b"49" });
+            out.extend_from_slice(reset);
             return;
         }
-        out.extend_from_slice(layer);
+        out.extend_from_slice(set);
         if self.mode == ColorMode::True {
             out.extend_from_slice(b";2;");
             push_dec(out, (key >> 16) as u8);
@@ -174,12 +161,6 @@ fn newline(out: &mut Vec<u8>, row: usize, rows: usize) {
     }
 }
 
-/// Every renderer samples each character cell as 2×4 subpixels, indexed
-/// `y * 2 + x`, and uses them to pick the glyph that best fits the cell.
-pub(crate) fn cell(pixels: &[Pixel], width: usize, col: usize, row: usize) -> [Pixel; 8] {
-    std::array::from_fn(|i| pixels[(row * 4 + i / 2) * width + col * 2 + i % 2])
-}
-
 /// Two-region block glyphs as subpixel masks: (mask, glyph drawing the mask
 /// in the foreground, glyph drawing its complement in the foreground).
 const SHAPES: [(u8, char, char); 7] = [
@@ -192,8 +173,6 @@ const SHAPES: [(u8, char, char); 7] = [
     (0xa5, '▚', '▞'),
 ];
 
-pub(crate) type Rgb = (u8, u8, u8);
-
 /// Mean color of the subpixels in `mask` (which must be non-empty).
 pub(crate) fn mean(sub: &[Pixel; 8], mask: u8) -> Rgb {
     let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
@@ -203,7 +182,11 @@ pub(crate) fn mean(sub: &[Pixel; 8], mask: u8) -> Rgb {
         }
     }
     let q = |v: u32| ((v + n / 2) / n) as u8;
-    (q(r), q(g), q(b))
+    Rgb {
+        r: q(r),
+        g: q(g),
+        b: q(b),
+    }
 }
 
 /// Best two-color shape for a fully opaque cell: each side gets its mean
@@ -217,10 +200,7 @@ fn fit(sub: &[Pixel; 8], shown: impl Fn(Rgb) -> Rgb) -> (char, char, Rgb, Rgb) {
             let err: u32 = sub
                 .iter()
                 .enumerate()
-                .map(|(i, p)| {
-                    let c = if mask >> i & 1 == 1 { a } else { b };
-                    color_dist(p.r, p.g, p.b, c.0, c.1, c.2)
-                })
+                .map(|(i, p)| color_dist(p.rgb(), if mask >> i & 1 == 1 { a } else { b }))
                 .sum();
             (err, g1, g0, a, b)
         })
@@ -251,31 +231,25 @@ fn two_color(out: &mut Vec<u8>, sgr: &mut Sgr, g1: char, g0: char, a: u32, b: u3
 
 /// Render an image as block characters: per cell, the half-block or
 /// quadrant shape and two colors that best fit its subpixels.
-pub fn render_block(
-    pixels: &mut [Pixel],
-    width: usize,
-    height: usize,
-    color_mode: ColorMode,
-    backdrop: Backdrop,
-    out: &mut Vec<u8>,
-) {
+pub fn render_block(img: &mut Image, color_mode: ColorMode, backdrop: Backdrop, out: &mut Vec<u8>) {
     // `--bg` flattens transparency onto its color. Without it, transparent
     // areas show the terminal background, so translucent edges are only
     // faded toward it (as braille and ascii assume) to keep silhouettes
     // antialiased rather than ending in a full-color rim.
-    let (br, bg, bb) = backdrop.bg.unwrap_or(backdrop.paper());
-    for p in pixels.iter_mut() {
-        (p.r, p.g, p.b) = alpha_blend(p.r, p.g, p.b, p.a, br, bg, bb);
-        if backdrop.bg.is_some() {
-            p.a = 255;
-        }
+    let flat = backdrop.flat();
+    for p in &mut img.pixels {
+        let a = if backdrop.bg.is_some() { 255 } else { p.a };
+        *p = Pixel {
+            a,
+            ..Pixel::opaque(alpha_blend(p, flat))
+        };
     }
 
     let mut sgr = Sgr::new(color_mode);
-    let rows = height / 4;
+    let rows = img.rows();
     for row in 0..rows {
-        for col in 0..width / 2 {
-            let sub = cell(pixels, width, col, row);
+        for col in 0..img.cols() {
+            let sub = img.cell(col, row);
             let opaque = (0..8).fold(0u8, |m, i| m | ((sub[i].a > 127) as u8) << i);
             match opaque {
                 0xff => {
@@ -319,20 +293,11 @@ pub fn render_block(
 /// sees as brightness is then ink, and `Sgr` inverts the colors back on
 /// output. Every decision carries over exactly, as `color_dist` depends only
 /// on channel differences and `lum1000` is linear.
-pub(crate) fn flatten(pixels: &mut [Pixel], backdrop: Backdrop) {
-    let (br, bg, bb) = backdrop.bg.unwrap_or(backdrop.paper());
-    for p in pixels {
-        let (r, g, b) = alpha_blend(p.r, p.g, p.b, p.a, br, bg, bb);
-        *p = if backdrop.light {
-            Pixel {
-                r: 255 - r,
-                g: 255 - g,
-                b: 255 - b,
-                a: 255,
-            }
-        } else {
-            Pixel { r, g, b, a: 255 }
-        };
+pub(crate) fn flatten(img: &mut Image, backdrop: Backdrop) {
+    let flat = backdrop.flat();
+    for p in &mut img.pixels {
+        let c = alpha_blend(p, flat);
+        *p = Pixel::opaque(if backdrop.light { c.inverted() } else { c });
     }
 }
 
@@ -349,10 +314,7 @@ fn flat_sgr(color_mode: ColorMode, backdrop: Backdrop) -> Sgr {
 /// brighter than `limit`, a subpixel stays lit only if the lit subpixels'
 /// mean color represents it better than black does.
 pub(crate) fn lit_mask(sub: &[Pixel; 8], limit: u32) -> u8 {
-    let bright = (0..8).fold(0u8, |m, i| {
-        let p = sub[i];
-        m | ((lum1000(p.r, p.g, p.b) > limit) as u8) << i
-    });
+    let bright = (0..8).fold(0u8, |m, i| m | ((lum1000(sub[i].rgb()) > limit) as u8) << i);
     let mut mask = bright;
     for _ in 0..2 {
         if mask == 0 {
@@ -360,10 +322,8 @@ pub(crate) fn lit_mask(sub: &[Pixel; 8], limit: u32) -> u8 {
         }
         let c = mean(sub, mask);
         mask = (0..8).fold(0u8, |m, i| {
-            let p = sub[i];
-            let closer =
-                color_dist(p.r, p.g, p.b, c.0, c.1, c.2) < color_dist(p.r, p.g, p.b, 0, 0, 0);
-            m | (closer as u8) << i
+            let p = sub[i].rgb();
+            m | ((color_dist(p, c) < color_dist(p, Rgb::BLACK)) as u8) << i
         }) & bright;
     }
     mask
@@ -371,15 +331,13 @@ pub(crate) fn lit_mask(sub: &[Pixel; 8], limit: u32) -> u8 {
 
 /// Render an image as braille characters.
 pub fn render_braille(
-    pixels: &mut [Pixel],
-    width: usize,
-    height: usize,
+    img: &mut Image,
     color_mode: ColorMode,
     threshold: u8,
     backdrop: Backdrop,
     out: &mut Vec<u8>,
 ) {
-    flatten(pixels, backdrop);
+    flatten(img, backdrop);
     let mut sgr = flat_sgr(color_mode, backdrop);
     let limit = threshold as u32 * 1000;
 
@@ -390,10 +348,10 @@ pub fn render_braille(
     //   6 7
     const DOT: [u8; 8] = [0x01, 0x08, 0x02, 0x10, 0x04, 0x20, 0x40, 0x80];
 
-    let rows = height / 4;
+    let rows = img.rows();
     for row in 0..rows {
-        for col in 0..width / 2 {
-            let sub = cell(pixels, width, col, row);
+        for col in 0..img.cols() {
+            let sub = img.cell(col, row);
             let mask = lit_mask(&sub, limit);
             let pattern = (0..8)
                 .filter(|i| mask >> i & 1 == 1)
@@ -494,21 +452,14 @@ const GLYPHS: [(u8, [u8; 8]); 69] = [
 
 /// Render an image as ASCII characters: the density ramp in flat areas, and
 /// at edges the glyph whose shape best matches the cell's subpixel brightness.
-pub fn render_ascii(
-    pixels: &mut [Pixel],
-    width: usize,
-    height: usize,
-    color_mode: ColorMode,
-    backdrop: Backdrop,
-    out: &mut Vec<u8>,
-) {
-    flatten(pixels, backdrop);
+pub fn render_ascii(img: &mut Image, color_mode: ColorMode, backdrop: Backdrop, out: &mut Vec<u8>) {
+    flatten(img, backdrop);
     let mut sgr = flat_sgr(color_mode, backdrop);
 
-    let rows = height / 4;
+    let rows = img.rows();
     for row in 0..rows {
-        for col in 0..width / 2 {
-            let sub = cell(pixels, width, col, row);
+        for col in 0..img.cols() {
+            let sub = img.cell(col, row);
             let &(ch, ink) = ascii_glyph(&sub, &GLYPHS);
             if color_mode != ColorMode::Gray && ch != b' ' {
                 let k = sgr.key(ink_mean(&sub, &ink));
@@ -529,7 +480,7 @@ type Glyph = (u8, [u8; 8]);
 /// (label, coverage); only the coverage is read, so a label can carry more
 /// than the character (svg.rs adds the font weight).
 pub(crate) fn ascii_glyph<'a, L>(sub: &[Pixel; 8], ramp: &'a [(L, [u8; 8])]) -> &'a (L, [u8; 8]) {
-    let lum = sub.map(|p| lum1000(p.r, p.g, p.b));
+    let lum = sub.map(|p| lum1000(p.rgb()));
     // An edge is a cell the dark-background fit splits in two.
     let mask = lit_mask(sub, 0);
     if mask != 0 && mask != 0xff {
@@ -561,7 +512,11 @@ pub(crate) fn ink_mean(sub: &[Pixel], ink: &[u8]) -> Rgb {
             .sum();
         ((s + w / 2) / w) as u8
     };
-    (avg(|p| p.r), avg(|p| p.g), avg(|p| p.b))
+    Rgb {
+        r: avg(|p| p.r),
+        g: avg(|p| p.g),
+        b: avg(|p| p.b),
+    }
 }
 
 /// A full-width cell's 4×4 subpixels, row by row: cell `a` beside cell `b`.
@@ -581,7 +536,11 @@ pub(crate) fn mean_all(sub: &[Pixel]) -> Rgb {
     let n = sub.len() as u32;
     let sum = |f: fn(&Pixel) -> u8| sub.iter().map(|p| f(p) as u32).sum::<u32>();
     let q = |v: u32| ((v + n / 2) / n) as u8;
-    (q(sum(|p| p.r)), q(sum(|p| p.g)), q(sum(|p| p.b)))
+    Rgb {
+        r: q(sum(|p| p.r)),
+        g: q(sum(|p| p.g)),
+        b: q(sum(|p| p.b)),
+    }
 }
 
 /// Total ink of an average and of the thinnest lowercase letter in `table`:
@@ -619,15 +578,19 @@ const LETTER_INKS: (u32, u32) = letter_inks(&GLYPHS);
 /// stops where the largest channel reaches 255, so the hue is kept. On a
 /// light background `c` is inverted (`flatten`), so thin glyphs get darker
 /// ink.
-pub(crate) fn compensate((r, g, b): Rgb, ink: &[u8], ref_ink: u32, thin: u32) -> Rgb {
+pub(crate) fn compensate(c: Rgb, ink: &[u8], ref_ink: u32, thin: u32) -> Rgb {
     let cov = ink.iter().map(|&c| c as u32).sum::<u32>().max(thin);
-    let max = r.max(g).max(b) as f32;
+    let max = c.r.max(c.g).max(c.b) as f32;
     let k = (ref_ink as f32 / cov as f32)
         .powf(1.0 / 2.2)
         .min(255.0 / max);
     // Saturating: max · k is 255 at most, up to float error.
     let s = |v: u8| (v as f32 * k).round() as u8;
-    (s(r), s(g), s(b))
+    Rgb {
+        r: s(c.r),
+        g: s(c.g),
+        b: s(c.b),
+    }
 }
 
 /// Render an image as the given text: each cell that ASCII mode would not
@@ -636,18 +599,16 @@ pub(crate) fn compensate((r, g, b): Rgb, ink: &[u8], ref_ink: u32, thin: u32) ->
 /// for its coverage. The terminal draws italics upright, and vertical text's
 /// punctuation in its vertical presentation forms.
 pub fn render_text(
-    pixels: &mut [Pixel],
-    width: usize,
-    height: usize,
+    img: &mut Image,
     color_mode: ColorMode,
     backdrop: Backdrop,
     text: &Text,
     out: &mut Vec<u8>,
 ) {
-    flatten(pixels, backdrop);
+    flatten(img, backdrop);
     let mut sgr = flat_sgr(color_mode, backdrop);
-    let (cols, rows) = (width / 2, height / 4);
-    let sub = |col, row| cell(pixels, width, col, row);
+    let (cols, rows) = (img.cols(), img.rows());
+    let sub = |col, row| img.cell(col, row);
     let lit: Vec<bool> = (0..rows * cols)
         .map(|i| ascii_glyph(&sub(i % cols, i / cols), &GLYPHS).0 != b' ')
         .collect();
@@ -708,43 +669,6 @@ pub fn render_text(
     }
 }
 
-/// Composite `layer` (`layer_w` wide) over `canvas` (`canvas_w` wide) with
-/// its top-left corner at (`x0`, `y0`), using straight-alpha "over". The
-/// layer must lie within the canvas.
-pub fn overlay(
-    canvas: &mut [Pixel],
-    canvas_w: usize,
-    layer: &[Pixel],
-    layer_w: usize,
-    x0: usize,
-    y0: usize,
-) {
-    for (y, row) in layer.chunks_exact(layer_w).enumerate() {
-        let dst = &mut canvas[(y0 + y) * canvas_w + x0..][..layer_w];
-        for (d, s) in dst.iter_mut().zip(row) {
-            *d = over(*s, *d);
-        }
-    }
-}
-
-/// `src` over `dst`, in exact integers scaled by 255².
-fn over(src: Pixel, dst: Pixel) -> Pixel {
-    match src.a {
-        255 => return src,
-        0 => return dst,
-        _ => {}
-    }
-    let (sa, da) = (src.a as u32 * 255, dst.a as u32 * (255 - src.a as u32));
-    let a = sa + da;
-    let c = |s: u8, d: u8| ((s as u32 * sa + d as u32 * da + a / 2) / a) as u8;
-    Pixel {
-        r: c(src.r, dst.r),
-        g: c(src.g, dst.g),
-        b: c(src.b, dst.b),
-        a: ((a + 127) / 255) as u8,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -777,10 +701,23 @@ mod tests {
         light: true,
     };
 
+    /// A `cols`×1-cell image of `pixels`.
+    fn image(pixels: &[Pixel], cols: usize) -> Image {
+        Image {
+            pixels: pixels.to_vec(),
+            width: cols * 2,
+            height: 4,
+        }
+    }
+
     fn block_on(pixels: &[Pixel], cols: usize, backdrop: Backdrop) -> String {
         let mut out = Vec::new();
-        let mut p = pixels.to_vec();
-        render_block(&mut p, cols * 2, 4, ColorMode::True, backdrop, &mut out);
+        render_block(
+            &mut image(pixels, cols),
+            ColorMode::True,
+            backdrop,
+            &mut out,
+        );
         String::from_utf8(out).unwrap()
     }
 
@@ -791,7 +728,10 @@ mod tests {
     fn invert(pixels: &[Pixel]) -> Vec<Pixel> {
         pixels
             .iter()
-            .map(|p| px(255 - p.r, 255 - p.g, 255 - p.b, p.a))
+            .map(|&p| Pixel {
+                a: p.a,
+                ..Pixel::opaque(p.rgb().inverted())
+            })
             .collect()
     }
 
@@ -882,33 +822,10 @@ mod tests {
         assert_eq!(s, "\x1b[38;2;255;64;64m▀\x1b[0m");
     }
 
-    #[test]
-    fn over_blends_straight_alpha() {
-        let half_red = px(255, 0, 0, 128);
-        // Opaque destination: a plain mix, staying opaque.
-        let p = over(half_red, BLUE);
-        assert_eq!((p.r, p.g, p.b, p.a), (128, 0, 127, 255));
-        // Transparent destination: the source unchanged.
-        let p = over(half_red, CLEAR);
-        assert_eq!((p.r, p.g, p.b, p.a), (255, 0, 0, 128));
-        // Two halves make three quarters, two parts top to one part below.
-        let p = over(half_red, px(0, 0, 255, 128));
-        assert_eq!((p.r, p.g, p.b, p.a), (170, 0, 85, 192));
-    }
-
-    #[test]
-    fn overlay_places_layer() {
-        // 1x1 red layer at (1, 0) on a 2x2 blue canvas.
-        let mut canvas = vec![BLUE; 4];
-        overlay(&mut canvas, 2, &[RED], 1, 1, 0);
-        let r: Vec<u8> = canvas.iter().map(|p| p.r).collect();
-        assert_eq!(r, [0, 255, 0, 0]);
-    }
-
     fn braille_on(pixels: &[Pixel], cols: usize, backdrop: Backdrop) -> String {
         let mut out = Vec::new();
-        let mut p = pixels.to_vec();
-        render_braille(&mut p, cols * 2, 4, ColorMode::True, 40, backdrop, &mut out);
+        let mut img = image(pixels, cols);
+        render_braille(&mut img, ColorMode::True, 40, backdrop, &mut out);
         String::from_utf8(out).unwrap()
     }
 
@@ -991,8 +908,12 @@ mod tests {
 
     fn ascii_on(pixels: &[Pixel], cols: usize, backdrop: Backdrop) -> Vec<u8> {
         let mut out = Vec::new();
-        let mut p = pixels.to_vec();
-        render_ascii(&mut p, cols * 2, 4, ColorMode::Gray, backdrop, &mut out);
+        render_ascii(
+            &mut image(pixels, cols),
+            ColorMode::Gray,
+            backdrop,
+            &mut out,
+        );
         out
     }
 
@@ -1038,8 +959,7 @@ mod tests {
     /// A one-row image drawn with `text`.
     fn drawn(pixels: &[Pixel], cols: usize, color: ColorMode, bd: Backdrop, text: &Text) -> String {
         let mut out = Vec::new();
-        let mut p = pixels.to_vec();
-        render_text(&mut p, cols * 2, 4, color, bd, text, &mut out);
+        render_text(&mut image(pixels, cols), color, bd, text, &mut out);
         String::from_utf8(out).unwrap()
     }
 

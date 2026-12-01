@@ -1,12 +1,5 @@
-use crate::render::Pixel;
+use crate::image::Image;
 use crate::resize::Resampler;
-
-/// A decoded image, already resampled to the requested output size.
-pub struct Image {
-    pub pixels: Vec<Pixel>,
-    pub width: usize,
-    pub height: usize,
-}
 
 /// Load an image and resample it to the size chosen by `size`, which is
 /// called with the source dimensions once the header has been read.
@@ -44,7 +37,7 @@ pub fn from_bytes(
     }
 }
 
-/// Receives decoded rows and forwards them, as RGBA8, to the resampler.
+/// Receives decoded rows and forwards them to the resampler.
 struct Sink<'a> {
     size: &'a dyn Fn(usize, usize) -> (usize, usize),
     r: Option<(Resampler, usize, usize)>,
@@ -61,30 +54,22 @@ impl Sink<'_> {
     }
 
     /// Push one row with `ch` interleaved channels (1 gray, 2 gray+alpha,
-    /// 3 RGB, 4 RGBA), using `buf` as scratch space for the RGBA expansion.
-    fn row(&mut self, src: &[u8], ch: usize, buf: &mut Vec<u8>) {
+    /// 3 RGB, 4 RGBA).
+    fn row(&mut self, src: &[u8], ch: usize) {
         let Some((r, _, _)) = self.r.as_mut() else {
             return;
         };
-        if ch == 4 {
-            r.push_row(src);
-            return;
+        match ch {
+            1 => r.push_row::<1>(src),
+            2 => r.push_row::<2>(src),
+            3 => r.push_row::<3>(src),
+            _ => r.push_row::<4>(src),
         }
-        buf.clear();
-        for p in src.chunks_exact(ch) {
-            buf.extend_from_slice(&match ch {
-                1 => [p[0], p[0], p[0], 255],
-                2 => [p[0], p[0], p[0], p[1]],
-                _ => [p[0], p[1], p[2], 255],
-            });
-        }
-        r.push_row(buf);
     }
 
     fn rows(&mut self, data: &[u8], w: usize, ch: usize) {
-        let mut buf = Vec::with_capacity(w * 4);
         for row in data.chunks_exact(w * ch) {
-            self.row(row, ch, &mut buf);
+            self.row(row, ch);
         }
     }
 }
@@ -126,9 +111,8 @@ fn png(data: &[u8], sink: &mut Sink) -> Result<(), String> {
         reader.next_frame(&mut frame).map_err(err)?;
         sink.rows(&frame, w, ch);
     } else {
-        let mut buf = Vec::with_capacity(w * 4);
         while let Some(row) = reader.next_row().map_err(err)? {
-            sink.row(row.data(), ch, &mut buf);
+            sink.row(row.data(), ch);
         }
     }
     Ok(())
@@ -354,7 +338,7 @@ fn bmp(data: &[u8], sink: &mut Sink) -> Result<(), String> {
             };
             out.extend_from_slice(&rgba);
         }
-        sink.row(&out, 4, &mut Vec::new());
+        sink.row(&out, 4);
     }
     Ok(())
 }

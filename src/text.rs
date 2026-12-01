@@ -6,9 +6,27 @@
 //! A full-width character (`is_wide`: CJK, kana, full-width punctuation)
 //! takes two cells side by side, a square, as a terminal draws it.
 
-/// Marks an italic character in `Text`'s entries: bit 31, above every code
-/// point.
+/// A character of a `Text` and whether it is italic, in four bytes (a book
+/// can be piped in): the code point, with bit 31 (`ITALIC`, above every
+/// code point) set for italics.
+#[derive(Clone, Copy)]
+struct Entry(u32);
+
 const ITALIC: u32 = 1 << 31;
+
+impl Entry {
+    fn new(c: char, italic: bool) -> Entry {
+        Entry(c as u32 | if italic { ITALIC } else { 0 })
+    }
+
+    fn ch(self) -> char {
+        char::from_u32(self.0 & !ITALIC).unwrap_or(' ')
+    }
+
+    fn italic(self) -> bool {
+        self.0 & ITALIC != 0
+    }
+}
 
 /// The full-width space, a word space two columns wide.
 const WIDE_SPACE: char = '\u{3000}';
@@ -129,8 +147,7 @@ impl Placed {
 
 /// A text ready to draw, and its direction.
 pub struct Text {
-    /// Code points, `ITALIC` flagged.
-    chars: Vec<u32>,
+    chars: Vec<Entry>,
     vertical: bool,
 }
 
@@ -147,7 +164,7 @@ impl Text {
     pub fn prepare(bytes: &[u8], vertical: bool, has_wide: impl Fn(char) -> bool) -> Option<Self> {
         let chars: Vec<char> = String::from_utf8_lossy(bytes).chars().collect();
         let marks = |c: char| vertical && has_wide(c);
-        let mut out: Vec<u32> = Vec::with_capacity(chars.len());
+        let mut out: Vec<Entry> = Vec::with_capacity(chars.len());
         let (mut italic, mut newlines) = (false, 0);
         // The whitespace run since the last character: its line breaks, and
         // whether it has other whitespace.
@@ -197,19 +214,18 @@ impl Text {
                 c if is_wide(c) && has_wide(c) => &one,
                 _ => continue,
             };
-            let flag = if italic { ITALIC } else { 0 };
             if let (Some((lines, other)), Some(&last)) = (gap.take(), out.last())
-                && let Some(sep) = separator(lines, other, decode(last).0, mapped[0])
+                && let Some(sep) = separator(lines, other, last.ch(), mapped[0])
             {
                 // Italic only between italic words.
-                out.push(sep as u32 | (flag & last));
+                out.push(Entry::new(sep, italic && last.italic()));
             }
-            out.extend(mapped.iter().map(|&c| c as u32 | flag));
+            out.extend(mapped.iter().map(|&c| Entry::new(c, italic)));
         }
         let (&first, &last) = (out.first()?, out.last()?);
         // Joined back to the start as across a paragraph break.
-        if let Some(sep) = separator(2, true, decode(last).0, decode(first).0) {
-            out.push(sep as u32);
+        if let Some(sep) = separator(2, true, last.ch(), first.ch()) {
+            out.push(Entry::new(sep, false));
         }
         Some(Text {
             chars: out,
@@ -220,7 +236,7 @@ impl Text {
     /// A text taken as it is, for tests.
     #[cfg(test)]
     pub fn raw(s: &str, vertical: bool) -> Self {
-        let chars = s.chars().map(|c| c as u32).collect();
+        let chars = s.chars().map(|c| Entry::new(c, false)).collect();
         Text { chars, vertical }
     }
 
@@ -253,19 +269,19 @@ impl Text {
             chars: &self.chars,
             at: 0,
         };
-        let at = |col, row, (ch, italic)| Placed {
+        let at = |col, row, e: Entry| Placed {
             col,
             row,
-            ch,
-            italic,
+            ch: e.ch(),
+            italic: e.italic(),
         };
-        let space = |col, row| at(col, row, (' ', false));
+        let space = |col, row| at(col, row, Entry::new(' ', false));
         if !self.vertical {
             for row in 0..rows {
                 let mut col = 0;
                 while col < cols {
                     if lit(col, row) {
-                        let wide = is_wide(text.peek().0);
+                        let wide = is_wide(text.peek().ch());
                         if !wide || col + 1 < cols && lit(col + 1, row) {
                             put(at(col, row, text.take()));
                             col += 1 + wide as usize;
@@ -284,8 +300,8 @@ impl Text {
                     (true, true) => {
                         let first = text.take();
                         put(at(col, row, first));
-                        if !is_wide(first.0) {
-                            let second = if is_wide(text.peek().0) {
+                        if !is_wide(first.ch()) {
+                            let second = if is_wide(text.peek().ch()) {
                                 space(col + 1, row)
                             } else {
                                 at(col + 1, row, text.take())
@@ -312,23 +328,18 @@ impl Text {
     }
 }
 
-/// An entry's character, and whether it is italic.
-fn decode(t: u32) -> (char, bool) {
-    (char::from_u32(t & !ITALIC).unwrap_or(' '), t & ITALIC != 0)
-}
-
 /// A position in a (non-empty) text, which repeats.
 struct Cursor<'a> {
-    chars: &'a [u32],
+    chars: &'a [Entry],
     at: usize,
 }
 
 impl Cursor<'_> {
-    fn peek(&self) -> (char, bool) {
-        decode(self.chars[self.at])
+    fn peek(&self) -> Entry {
+        self.chars[self.at]
     }
 
-    fn take(&mut self) -> (char, bool) {
+    fn take(&mut self) -> Entry {
         let c = self.peek();
         self.at = (self.at + 1) % self.chars.len();
         c
@@ -347,7 +358,7 @@ mod tests {
 
     fn prepared_as(s: &str, vertical: bool, has_wide: impl Fn(char) -> bool) -> Option<String> {
         let t = Text::prepare(s.as_bytes(), vertical, has_wide)?;
-        Some(t.chars.iter().map(|&c| decode(c).0).collect())
+        Some(t.chars.iter().map(|e| e.ch()).collect())
     }
 
     #[test]
@@ -412,13 +423,12 @@ mod tests {
     fn marked(s: &str) -> String {
         let mut out = String::new();
         let mut on = false;
-        for &b in &Text::prepare(s.as_bytes(), false, |_| true).unwrap().chars {
-            let (c, italic) = decode(b);
-            if italic != on {
+        for e in Text::prepare(s.as_bytes(), false, |_| true).unwrap().chars {
+            if e.italic() != on {
                 on = !on;
                 out.push(if on { '[' } else { ']' });
             }
-            out.push(c);
+            out.push(e.ch());
         }
         out
     }
