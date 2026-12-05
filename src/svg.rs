@@ -194,16 +194,27 @@ impl std::fmt::Display for Id {
 }
 
 /// How the image is drawn: the color mode, the backdrop, the tint strength
-/// (`--tint`, percent), and the `--mask` text, if any.
+/// (`--tint`, percent), the `--mask` text, if any, and whether `--text` is
+/// all in the heaviest weight (`--strong`).
 #[derive(Clone, Copy)]
 pub struct Style<'a> {
     pub color: ColorMode,
     pub backdrop: Backdrop,
     pub tint: u32,
     pub mask: Option<&'a str>,
+    pub strong: bool,
 }
 
 impl Style<'_> {
+    /// The ink a `--text` glyph's weight is chosen for: ascii mode's `ink`,
+    /// or with `--strong` more than any weight has, so the heaviest. Tone is
+    /// then carried by color alone: its ink already matches the image, so a
+    /// lighter weight only lets paper (or the dark background) through, and
+    /// on paper washes out pale and light saturated colors.
+    fn text_ink(&self, ink: u32) -> u32 {
+        if self.strong { u32::MAX } else { ink }
+    }
+
     /// The color to draw `c` (from a `flatten`ed image) in: inverted back on
     /// a light background, and as the terminal would show it for `-c 256`.
     /// Gray draws everything in one ink color, as the terminal modes then
@@ -356,7 +367,7 @@ fn text_mark(
     if p.is_wide() {
         let next = cells.get(p.col + 1, p.row).unwrap();
         let sub = render::wide_cell(&cell.sub, &next.sub);
-        let ink = cell.ink() + next.ink();
+        let ink = style.text_ink(cell.ink() + next.ink());
         let glyph = font
             .filter(|_| !p.is_space())
             .and_then(|font| wide_glyph(font, p.ch, vertical, &sub, ink));
@@ -369,22 +380,21 @@ fn text_mark(
         return style.space(p.col, p.row, &cell.sub);
     }
     // Narrow characters are printable ASCII.
-    let (shape, c, cov) = narrow_glyph(p.ch as u8, p.italic, cell);
+    let (shape, c, cov) = narrow_glyph(p.ch as u8, p.italic, cell, style.text_ink(cell.ink()));
     Some(style.mark(p.col, p.row, shape, c, &cell.sub, cov))
 }
 
 /// A printable ASCII character's glyph for `cell`: its shape, color and
 /// coverage. The weight is the one whose average letter has the ink closest
-/// to what ascii mode puts here, so tone follows ascii mode (not its glyph's
-/// weight: a heavy '.' is still faint), and the color is compensated for
-/// the glyph's own ink.
-fn narrow_glyph(ch: u8, italic: bool, cell: &Cell) -> (Shape, Rgb, &'static [u8; 8]) {
+/// to `ink` (what ascii mode puts here, unless `--strong`), so tone follows
+/// ascii mode (not its glyph's weight: a heavy '.' is still faint), and the
+/// color is compensated for the glyph's own ink.
+fn narrow_glyph(ch: u8, italic: bool, cell: &Cell, ink: u32) -> (Shape, Rgb, &'static [u8; 8]) {
     let ((refs, thin), table) = if italic {
         (&ITALIC_INKS, &ITALIC)
     } else {
         (&INKS, &UPRIGHT)
     };
-    let ink = cell.ink();
     let w = (0..WEIGHTS.len())
         .min_by_key(|&w| refs[w].abs_diff(ink))
         .unwrap();
@@ -654,6 +664,7 @@ mod tests {
             backdrop,
             tint,
             mask: None,
+            strong: false,
         }
     }
 
@@ -827,6 +838,38 @@ mod tests {
             (w[0], w[w.len() - 1]),
             (0, WEIGHTS.len() as u32 - 1),
             "{w:?}"
+        );
+    }
+
+    #[test]
+    fn strong_text_is_all_the_heaviest_weight() {
+        // --strong: across the whole gradient, English and CJK alike.
+        let mut out = Vec::new();
+        let text = Text::raw("ab の鸞", false);
+        let style = Style {
+            strong: true,
+            ..style(ColorMode::True, LIGHT, 0)
+        };
+        let font = Font::fixture();
+        ascii(
+            &mut solid(&gray_ramp()),
+            style,
+            Some(&text),
+            Some(&font),
+            &mut out,
+        );
+        let s = String::from_utf8(out).unwrap();
+        let (narrow, wide) = (
+            format!("<use href=\"#g{}-", WEIGHTS.len() - 1),
+            format!("<use href=\"#j{}-", font.weight_count() - 1),
+        );
+        let u = uses(&s);
+        assert!(u.iter().any(|u| u.starts_with(&narrow)), "{s}");
+        assert!(u.iter().any(|u| u.starts_with(&wide)), "{s}");
+        assert!(
+            u.iter()
+                .all(|u| u.starts_with(&narrow) || u.starts_with(&wide)),
+            "{s}"
         );
     }
 

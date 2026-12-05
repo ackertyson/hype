@@ -162,6 +162,7 @@ fn svg_out(opts: &Opts, text: Option<(Vec<u8>, String)>) -> Vec<u8> {
         backdrop: backdrop(opts),
         tint: opts.tint,
         mask: opts.mask.as_deref(),
+        strong: opts.strong,
     };
     let mut out = Vec::new();
     match opts.mode {
@@ -249,6 +250,8 @@ struct Opts {
     tint: u32,
     /// `--mask`: text the SVG is drawn only inside, lines as given.
     mask: Option<String>,
+    /// `--strong`: SVG text all in the heaviest weight, tone in color alone.
+    strong: bool,
 }
 
 /// What the arguments ask for.
@@ -292,6 +295,7 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
         lang: None,
         tint: 0,
         mask: None,
+        strong: false,
     };
     let (mut help, mut version) = (false, false);
     let mut mode = None;
@@ -398,6 +402,7 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
                 opts.bg = Some(parse_bg(val)?);
             }
             "--light" => opts.light = true,
+            "--strong" => opts.strong = true,
             other => {
                 if other.starts_with('-') {
                     return Err(format!("unknown option '{other}'"));
@@ -443,6 +448,9 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
     // The terminal draws full-width text itself, so only SVG needs glyphs.
     if opts.lang.is_some() && !(opts.svg && opts.text.is_some()) {
         return Err("--lang works with --svg --text only".into());
+    }
+    if opts.strong && !(opts.svg && opts.text.is_some()) {
+        return Err("--strong works with --svg --text only".into());
     }
     // Several images are only layered when asked for, so a stray argument or
     // an unexpected glob match stays an error.
@@ -584,6 +592,7 @@ $hOptions:$0
   $b--lang$0 $a<LANG>$0         SVG text: draw CJK with $yja$0 or $yzh$0 glyph data $d(installed apart)$0
   $b--tint$0 [$a<N>$0]          SVG: tint cells to carry tone glyphs can't $d(0-100, default 50)$0
   $b--mask$0 $a<TEXT>$0         SVG: overlay provided text as mask $d(sees example below)$0
+  $b--strong$0              SVG text: heaviest weight only, tone in color $d(richer on paper)$0
   $b-l$0, $b--layer$0           Overlay further images, in order, on the first
   $b-h$0, $b--help$0, $bhelp$0      Show this help
   $b-v$0, $b--version$0         Show version
@@ -979,6 +988,22 @@ mod tests {
         );
         expect_err(&["--svg", "--tint", "img.png"], "invalid number for --tint");
         expect_err(&["img.png", "--tint"], "--svg only");
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn strong_is_svg_text_only() {
+        let a = args(&["img.png", "--svg", "--text", "t.txt", "--strong"]);
+        assert!(parse(&a, ColorMode::True).unwrap().strong);
+        expect_err(&["img.png", "--svg", "--strong"], "--svg --text only");
+        expect_err(
+            &["img.png", "--text", "t.txt", "--strong"],
+            "--svg --text only",
+        );
+        expect_err(
+            &["img.png", "--svg", "--text=t.txt", "--strong=1"],
+            "takes no value",
+        );
     }
 
     #[cfg(feature = "svg")]
