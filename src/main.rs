@@ -140,17 +140,19 @@ fn svg_out(opts: &Opts, text: Option<(Vec<u8>, String)>) -> Vec<u8> {
         .lang
         .map(|lang| cjk::Font::open(lang).unwrap_or_else(|e| fail(&e)));
     let text = text.map(|(bytes, name)| {
-        // Without glyphs, SVG would quietly draw CJK text as whatever ASCII
-        // it has (a Japanese text's ellipses, say).
+        // Without glyphs, CJK is dropped. Say so, as a CJK text would
+        // otherwise quietly come out as whatever ASCII it has (its ellipses,
+        // say); but don't refuse, as a stray CJK character in mostly ASCII
+        // text (source code's test literals) is no reason to.
         let cjk = || {
             String::from_utf8_lossy(&bytes)
                 .chars()
                 .any(|c| text::is_wide(c) && !c.is_whitespace())
         };
         if font.is_none() && cjk() {
-            fail(&format!(
-                "{name} has CJK text, which --svg draws only with --lang (ja, zh)"
-            ));
+            eprintln!(
+                "hype: warning: {name} has some CJK characters which will be skipped without --lang (ja, zh)"
+            );
         }
         prepare(opts, (bytes, name), |c| {
             font.as_ref().is_some_and(|f| f.has(c))
@@ -623,7 +625,8 @@ $hOutput contract$0 $d(for scripts and agents)$0
     needed. Full-width CJK is kept, two columns each, over two lit cells
     (line breaks inside it dropped). --svg draws it only with --lang,
     from noto-<lang>.bin in $HYPE_DATA, else ../share/hype beside the
-    executable's directory; characters it lacks are dropped. Other
+    executable's directory; characters it lacks are dropped (all of them
+    without --lang, with a warning). Other
     non-ASCII dropped. Gutenberg _italics_ lose the underscores (and are
     italic in --svg). Left to right; --vertical: top to bottom in columns
     from the right, CJK punctuation in vertical forms. Neither language
@@ -637,6 +640,8 @@ $hOutput contract$0 $d(for scripts and agents)$0
     only; a blank line is an error.
   - Errors: one line \"hype: <message>\" on stderr, exit status 1, also for
     options with no effect (e.g. -t outside braille). A closed pipe is not.
+  - Warnings: one line \"hype: warning: <message>\" on stderr; output is
+    written as usual, exit status 0.
 
 $hFormats:$0     {FORMATS} $d(this build)$0
 $hEnvironment:$0 COLORTERM=truecolor or 24bit enables 24-bit color by default;
