@@ -181,14 +181,14 @@ impl Text {
                 newlines = 0;
             }
             if c == '_' {
-                // Markup opens at the start of a word and closes at the end
-                // of one; any other underscore (snake_case, a lone _) is
-                // literal.
+                // Markup opens at the start of a word and closes after any
+                // character, even mid-word (_Un_important); any other
+                // underscore (snake_case, a lone _) is literal.
                 let (prev, next) = (
                     i.checked_sub(1).and_then(|j| chars.get(j)),
                     chars.get(i + 1),
                 );
-                if !italic && !word(prev) && !blank(next) || italic && !blank(prev) && !word(next) {
+                if !italic && !word(prev) && !blank(next) || italic && !blank(prev) {
                     italic = !italic;
                     continue;
                 }
@@ -439,6 +439,8 @@ mod tests {
         assert_eq!(marked("so _very_ remarkable"), "so [very] remarkable ");
         assert_eq!(marked("\"_Alice!_\" she"), "\"[Alice!]\" she ");
         assert_eq!(marked("_two\nlines_ end"), "[two lines] end ");
+        // Part of a word.
+        assert_eq!(marked("\"_Un_important, of"), "\"[Un]important, of ");
         // Literal underscores stay.
         assert_eq!(marked("snake_case a _ b x_"), "snake_case a _ b x_ ");
         // A stray opener ends at the paragraph.
