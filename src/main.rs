@@ -166,6 +166,7 @@ fn svg_out(opts: &Opts, text: Option<(Vec<u8>, String)>) -> Vec<u8> {
         mask: opts.mask.as_deref(),
         strong: opts.strong,
         pdf: opts.pdf,
+        page: opts.print,
     };
     let mut out = Vec::new();
     match opts.mode {
@@ -251,6 +252,8 @@ struct Opts {
     svg: bool,
     /// `--pdf`: that output as a PDF.
     pdf: bool,
+    /// `--print-width`, `--print-height`: the PDF's page size, in points.
+    print: (Option<f64>, Option<f64>),
     lang: Option<Lang>,
     /// `--tint` strength, percent of the ink (0: off).
     tint: u32,
@@ -299,6 +302,7 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
         vertical: false,
         svg: false,
         pdf: false,
+        print: (None, None),
         lang: None,
         tint: 0,
         mask: None,
@@ -363,6 +367,14 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
             "--vertical" => opts.vertical = true,
             "--svg" => svg = true,
             "--pdf" => opts.pdf = true,
+            "--print-width" => {
+                let val = take(args, &mut i, &mut inline, "print-width")?;
+                opts.print.0 = Some(parse_length(val, "print-width")?);
+            }
+            "--print-height" => {
+                let val = take(args, &mut i, &mut inline, "print-height")?;
+                opts.print.1 = Some(parse_length(val, "print-height")?);
+            }
             "--lang" => {
                 let val = take(args, &mut i, &mut inline, "lang")?;
                 opts.lang = Some(match val {
@@ -451,8 +463,13 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
         if opts.pdf && opts.mask.is_some() {
             return Err("--mask works with --svg only, not --pdf".into());
         }
+        if !opts.pdf && opts.print != (None, None) {
+            return Err("--print-width and --print-height work with --pdf only".into());
+        }
         // A file has no terminal to detect: full color unless asked.
         opts.color = color.unwrap_or(ColorMode::True);
+    } else if opts.print != (None, None) {
+        return Err("--print-width and --print-height work with --pdf only".into());
     } else if opts.tint > 0 {
         return Err("--tint works with --svg or --pdf only".into());
     } else if opts.mask.is_some() {
@@ -547,6 +564,30 @@ fn parse_num<T: std::str::FromStr>(val: &str, name: &str) -> Result<T, String> {
         .map_err(|_| format!("invalid number for --{name}: '{val}'"))
 }
 
+/// A print length, a positive number and its unit (in, cm, mm or pt), in
+/// points. The unit is required: a bare number could be inches or points.
+fn parse_length(val: &str, name: &str) -> Result<f64, String> {
+    let split = val
+        .find(|c: char| c.is_ascii_alphabetic())
+        .unwrap_or(val.len());
+    let (num, unit) = val.split_at(split);
+    let per = match unit {
+        "in" => 72.0,
+        "cm" => 72.0 / 2.54,
+        "mm" => 72.0 / 25.4,
+        "pt" => 1.0,
+        _ => {
+            return Err(format!(
+                "--{name} needs a unit: in, cm, mm or pt (e.g. 31in), not '{val}'"
+            ));
+        }
+    };
+    match num.parse::<f64>() {
+        Ok(n) if n > 0.0 && n.is_finite() => Ok(n * per),
+        _ => Err(format!("invalid length for --{name}: '{val}'")),
+    }
+}
+
 fn parse_bg(s: &str) -> Result<Rgb, String> {
     match s {
         "black" => Ok(Rgb::BLACK),
@@ -608,6 +649,8 @@ $hOptions:$0
   $b--vertical$0            Text: top to bottom, in columns from the right
   $b--svg$0                 Vector SVG output, ascii or braille $d(default: ascii)$0
   $b--pdf$0                 The same as a PDF $d(all SVG options but --mask)$0
+  $b--print-width$0 $a<LEN>$0   PDF: page width, e.g. $y31in$0, $y80cm$0 $d(in, cm, mm, pt)$0
+  $b--print-height$0 $a<LEN>$0  PDF: page height $d(one side alone keeps the aspect ratio)$0
   $b--lang$0 $a<LANG>$0         SVG text: draw CJK with $yja$0 or $yzh$0 glyph data $d(installed apart)$0
   $b--tint$0 [$a<N>$0]          SVG: tint cells to carry tone glyphs can't $d(0-100, default 50)$0
   $b--mask$0 $a<TEXT>$0         SVG: overlay provided text as mask $d(sees example below)$0
@@ -653,6 +696,9 @@ $hOutput contract$0 $d(for scripts and agents)$0
     Recursive Project Authors; --lang: Noto Sans CJK (c) Adobe; SIL OFL.
   - --pdf: one single-page PDF document (binary), then a newline; the
     same drawing, 7.5pt per cell unit. SVG options apply, except --mask.
+    --print-width/--print-height set the page size exactly (a unit is
+    required); one alone keeps the art's aspect ratio, both stretch it.
+    -w/-H still set the cells, i.e. the detail.
   - --mask TEXT: the image shows only through the letters of TEXT, set in
     bold Recursive, scaled to fit and centered; elsewhere is plain
     background. Printable ASCII, backslash-escaped newlines and whitespace
@@ -676,7 +722,7 @@ $hExamples:$0
   $bhype$0 logo.png --text chapter.txt  $d# the image drawn in a book's words$0
   $bfortune$0 | $bhype$0 logo.png --text    $d# ...or in piped text$0
   $bhype$0 photo.jpg -w 200 --svg --light > print.svg  $d# vector art to print$0
-  $bhype$0 photo.jpg -w 200 --pdf --light > print.pdf  $d# ...or as a PDF$0
+  $bhype$0 photo.jpg -w 200 --pdf --light --print-height 30in > print.pdf
   $bhype$0 ink.png --svg --text book.txt --mask MASK\\nTHIS > scroll.svg
   $bhype$0 ink.png --svg --text sutra.txt --lang ja --vertical > scroll.svg
 ";
@@ -1037,6 +1083,48 @@ mod tests {
         expect_err(&["img.png", "--pdf", "--svg"], "alternatives");
         expect_err(&["img.png", "--pdf", "--mask", "Hi"], "not --pdf");
         expect_err(&["img.png", "--pdf=1"], "--pdf takes no value");
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn print_size_is_a_length_for_pdf() {
+        let print = |a: &[&str]| parse(&args(a), ColorMode::True).unwrap().print;
+        assert_eq!(print(&["i.png", "--pdf"]), (None, None));
+        assert_eq!(
+            print(&["i.png", "--pdf", "--print-height", "31in"]),
+            (None, Some(2232.0))
+        );
+        let (w, h) = print(&[
+            "i.png",
+            "--pdf",
+            "--print-width=25.4mm",
+            "--print-height=2.54cm",
+        ]);
+        assert!((w.unwrap() - 72.0).abs() < 1e-9 && (h.unwrap() - 72.0).abs() < 1e-9);
+        assert_eq!(
+            print(&["i.png", "--pdf", "--print-width", "0.5pt"]).0,
+            Some(0.5)
+        );
+        expect_err(&["i.png", "--pdf", "--print-height", "31"], "needs a unit");
+        expect_err(
+            &["i.png", "--pdf", "--print-height", "31ft"],
+            "needs a unit",
+        );
+        expect_err(
+            &["i.png", "--pdf", "--print-height", "0in"],
+            "invalid length",
+        );
+        expect_err(
+            &["i.png", "--pdf", "--print-height", "-3in"],
+            "invalid length",
+        );
+        expect_err(
+            &["i.png", "--pdf", "--print-height", "in"],
+            "invalid length",
+        );
+        expect_err(&["i.png", "--pdf", "--print-height"], "missing value");
+        expect_err(&["i.png", "--svg", "--print-height", "31in"], "--pdf only");
+        expect_err(&["i.png", "--print-width", "31in"], "--pdf only");
     }
 
     #[cfg(feature = "svg")]

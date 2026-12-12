@@ -198,8 +198,9 @@ impl std::fmt::Display for Id {
 
 /// How the image is drawn: the color mode, the backdrop, the tint strength
 /// (`--tint`, percent), the `--mask` text, if any, whether glyphs are all
-/// in the heaviest weight (`--strong`), and whether the document is a PDF
-/// (`--pdf`, never with a mask) instead of SVG.
+/// in the heaviest weight (`--strong`), whether the document is a PDF
+/// (`--pdf`, never with a mask) instead of SVG, and the PDF's page width
+/// and height in points, if given (`--page-width`, `--page-height`).
 #[derive(Clone, Copy)]
 pub struct Style<'a> {
     pub color: ColorMode,
@@ -208,6 +209,7 @@ pub struct Style<'a> {
     pub mask: Option<&'a str>,
     pub strong: bool,
     pub pdf: bool,
+    pub page: (Option<f64>, Option<f64>),
 }
 
 impl Style<'_> {
@@ -689,6 +691,7 @@ mod tests {
             mask: None,
             strong: false,
             pdf: false,
+            page: (None, None),
         }
     }
 

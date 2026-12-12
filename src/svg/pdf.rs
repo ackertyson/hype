@@ -19,9 +19,34 @@ use crate::color::Rgb;
 use crate::recursive::{ITALIC_PATHS, PATHS, TRANSFORM};
 use std::io::Write;
 
-/// Page points per cell unit: the SVG's 10 pixels per unit, at CSS's 96
-/// pixels per inch, so the page is the size rsvg-convert makes it.
+/// Page points per cell unit when no page size is given: the SVG's 10
+/// pixels per unit, at CSS's 96 pixels per inch, so the page is the size
+/// rsvg-convert makes it.
 const POINTS: f64 = 7.5;
+
+/// The page's width and height in points, for art `w`×`h` units and the
+/// page size asked for (`Style::page`): a side not given follows the art's
+/// aspect ratio; both given, the art is stretched to them.
+fn page_size(w: usize, h: usize, page: (Option<f64>, Option<f64>)) -> (f64, f64) {
+    let (w, h) = (w as f64, h as f64);
+    match page {
+        (Some(pw), Some(ph)) => (pw, ph),
+        (Some(pw), None) => (pw, pw * h / w),
+        (None, Some(ph)) => (ph * w / h, ph),
+        (None, None) => (w * POINTS, h * POINTS),
+    }
+}
+
+/// A length in points, to a millionth (well under a micrometer at any
+/// page size), without trailing zeros.
+struct Num(f64);
+
+impl std::fmt::Display for Num {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let s = format!("{:.6}", self.0);
+        f.write_str(s.trim_end_matches('0').trim_end_matches('.'))
+    }
+}
 
 /// The PDF document: background, tints, then the marks, drawing the shapes
 /// used (full-width ones from `font`) as forms.
@@ -44,8 +69,10 @@ pub(super) fn write(
     used.dedup();
 
     let mut page = Vec::new();
-    let height = h as f64 * POINTS;
-    let _ = writeln!(page, "{POINTS} 0 0 -{POINTS} 0 {height} cm");
+    let (width, height) = page_size(w, h, style.page);
+    let (sx, sy) = (Num(width / w as f64), Num(height / h as f64));
+    let (width, height) = (Num(width), Num(height));
+    let _ = writeln!(page, "{sx} 0 0 -{sy} 0 {height} cm");
     let mut color = Colors(None);
     color.set(&mut page, paper);
     let _ = writeln!(page, "0 0 {w} {h} re f");
@@ -85,8 +112,7 @@ pub(super) fn write(
     object(out, "/Type/Catalog/Pages 2 0 R", None);
     object(out, "/Type/Pages/Kids[3 0 R]/Count 1", None);
     let mut dict = format!(
-        "/Type/Page/Parent 2 0 R/MediaBox[0 0 {} {height}]/Contents 4 0 R/Resources<</XObject<<",
-        w as f64 * POINTS
+        "/Type/Page/Parent 2 0 R/MediaBox[0 0 {width} {height}]/Contents 4 0 R/Resources<</XObject<<"
     );
     for n in 0..used.len() {
         dict.push_str(&format!("/F{n} {} 0 R", n + 5));
@@ -397,6 +423,20 @@ mod tests {
     /// `colors` as a row of solid cells, drawn as a PDF: braille, or ascii
     /// with tints and full-width text from the fixture.
     fn pdf(colors: &[(u8, u8, u8)], braille: bool, text: Option<&str>) -> String {
+        render(colors, braille, text, (None, None))
+    }
+
+    /// `colors` as ascii on a page of the given size.
+    fn pdf_sized(colors: &[(u8, u8, u8)], page: (Option<f64>, Option<f64>)) -> String {
+        render(colors, false, None, page)
+    }
+
+    fn render(
+        colors: &[(u8, u8, u8)],
+        braille: bool,
+        text: Option<&str>,
+        page: (Option<f64>, Option<f64>),
+    ) -> String {
         use crate::image::Image;
         use crate::render::{Backdrop, ColorMode};
         use crate::text::Text;
@@ -422,6 +462,7 @@ mod tests {
             mask: None,
             strong: false,
             pdf: true,
+            page,
         };
         let mut out = Vec::new();
         if braille {
@@ -511,6 +552,31 @@ mod tests {
         // Eight dots of four quarters each.
         assert_eq!(objs[4].matches(" c\n").count(), 32, "{s}");
         assert!(objs[4].contains("\n0.4700 0.25 m\n"), "{s}");
+    }
+
+    #[test]
+    fn page_size_follows_the_art() {
+        // 600×390 units: 7.5 points each by default; one side given, the
+        // other keeps the art's proportions; both, exactly those.
+        assert_eq!(page_size(600, 390, (None, None)), (4500.0, 2925.0));
+        assert_eq!(
+            page_size(600, 390, (None, Some(2232.0))),
+            (3433.846153846154, 2232.0)
+        );
+        assert_eq!(page_size(600, 390, (Some(600.0), None)), (600.0, 390.0));
+        assert_eq!(page_size(600, 390, (Some(10.0), Some(20.0))), (10.0, 20.0));
+        assert_eq!(Num(3433.846153846154).to_string(), "3433.846154");
+        assert_eq!(Num(2232.0).to_string(), "2232");
+    }
+
+    #[test]
+    fn print_size_scales_the_page() {
+        // One 1×2-unit cell on a page 1 inch tall: 36 points per unit.
+        let s = pdf_sized(&[(0, 0, 0)], (None, Some(72.0)));
+        let objs = objects(&s);
+        assert!(objs[2].contains("/MediaBox[0 0 36 72]"), "{s}");
+        assert!(objs[3].starts_with("4 0 obj\n<</Length "), "{s}");
+        assert!(objs[3].contains("stream\n36 0 0 -36 0 72 cm\n"), "{s}");
     }
 
     #[test]
