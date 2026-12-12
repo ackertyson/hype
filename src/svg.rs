@@ -10,6 +10,7 @@
 //! Glyphs come in several weights (`recursive::WEIGHTS`), merged into one
 //! ramp: the density ramp and shape matching pick the weight along with the
 //! glyph, so dark (on paper) areas get heavy strokes and light ones regular.
+//! `--strong` keeps only the heaviest weight, so tone is in shape and color.
 //! `--text` italics use Recursive's true italics, and full-width characters
 //! the `--lang` glyph data (`cjk::Font`), with its vertical alternates in
 //! vertical text.
@@ -194,7 +195,7 @@ impl std::fmt::Display for Id {
 }
 
 /// How the image is drawn: the color mode, the backdrop, the tint strength
-/// (`--tint`, percent), the `--mask` text, if any, and whether `--text` is
+/// (`--tint`, percent), the `--mask` text, if any, and whether glyphs are
 /// all in the heaviest weight (`--strong`).
 #[derive(Clone, Copy)]
 pub struct Style<'a> {
@@ -300,12 +301,26 @@ struct Cells {
 }
 
 impl Cells {
-    fn new(img: &Image) -> Self {
+    /// With `strong`, glyphs are picked from the heaviest weight's alone
+    /// (ascii `--strong`), so shape matching scores the strokes drawn.
+    fn new(img: &Image, strong: bool) -> Self {
         let cols = img.cols();
+        let heavy: Vec<Glyph>;
+        let ramp: &[Glyph] = if strong {
+            let w = (WEIGHTS.len() - 1) as u8;
+            heavy = RAMP
+                .iter()
+                .filter(|((ch, wt), _)| *ch == b' ' || *wt == w)
+                .copied()
+                .collect();
+            &heavy
+        } else {
+            &RAMP
+        };
         let cells = (0..cols * img.rows())
             .map(|i| {
                 let sub = img.cell(i % cols, i / cols);
-                let &(glyph, cov) = render::ascii_glyph(&sub, &RAMP);
+                let &(glyph, cov) = render::ascii_glyph(&sub, ramp);
                 (glyph.0 != b' ').then_some(Cell { sub, glyph, cov })
             })
             .collect();
@@ -336,7 +351,8 @@ pub fn ascii(
     out: &mut Vec<u8>,
 ) {
     render::flatten(img, style.backdrop);
-    let cells = Cells::new(img);
+    // --text keeps every weight here: ascii mode's ink picks its weights.
+    let cells = Cells::new(img, text.is_none() && style.strong);
     let (cols, rows) = (img.cols(), img.rows());
     let mut marks = Vec::new();
     match text {
@@ -871,6 +887,27 @@ mod tests {
                 .all(|u| u.starts_with(&narrow) || u.starts_with(&wide)),
             "{s}"
         );
+    }
+
+    #[test]
+    fn strong_ascii_is_all_the_heaviest_weight() {
+        // --strong: glyphs from the heaviest weight's ramp, still following
+        // tone by shape, from blank to its densest.
+        let style = Style {
+            strong: true,
+            ..style(ColorMode::True, DARK, 0)
+        };
+        let mut out = Vec::new();
+        ascii(&mut solid(&gray_ramp()), style, None, None, &mut out);
+        let s = String::from_utf8(out).unwrap();
+        let w = weights(&s);
+        assert!(w.iter().all(|&w| w == WEIGHTS.len() as u32 - 1), "{s}");
+        let dense = Id(Shape::Glyph(RAMP.last().unwrap().0));
+        assert!(
+            uses(&s).last().unwrap().contains(&format!("#{dense}\"")),
+            "{s}"
+        );
+        assert!(s.matches("<path id=").count() > 10, "{s}");
     }
 
     #[test]

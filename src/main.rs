@@ -252,7 +252,7 @@ struct Opts {
     tint: u32,
     /// `--mask`: text the SVG is drawn only inside, lines as given.
     mask: Option<String>,
-    /// `--strong`: SVG text all in the heaviest weight, tone in color alone.
+    /// `--strong`: SVG ascii and text all in the heaviest weight.
     strong: bool,
 }
 
@@ -451,8 +451,8 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
     if opts.lang.is_some() && !(opts.svg && opts.text.is_some()) {
         return Err("--lang works with --svg --text only".into());
     }
-    if opts.strong && !(opts.svg && opts.text.is_some()) {
-        return Err("--strong works with --svg --text only".into());
+    if opts.strong && !(opts.svg && opts.mode == Mode::Ascii) {
+        return Err("--strong works with --svg in ascii mode (and --text) only".into());
     }
     // Several images are only layered when asked for, so a stray argument or
     // an unexpected glob match stays an error.
@@ -594,7 +594,7 @@ $hOptions:$0
   $b--lang$0 $a<LANG>$0         SVG text: draw CJK with $yja$0 or $yzh$0 glyph data $d(installed apart)$0
   $b--tint$0 [$a<N>$0]          SVG: tint cells to carry tone glyphs can't $d(0-100, default 50)$0
   $b--mask$0 $a<TEXT>$0         SVG: overlay provided text as mask $d(sees example below)$0
-  $b--strong$0              SVG text: heaviest weight only, tone in color $d(richer on paper)$0
+  $b--strong$0              SVG ascii/text: heaviest weight only $d(richer on paper)$0
   $b-l$0, $b--layer$0           Overlay further images, in order, on the first
   $b-h$0, $b--help$0, $bhelp$0      Show this help
   $b-v$0, $b--version$0         Show version
@@ -997,14 +997,15 @@ mod tests {
 
     #[cfg(feature = "svg")]
     #[test]
-    fn strong_is_svg_text_only() {
+    fn strong_is_svg_ascii_only() {
         let a = args(&["img.png", "--svg", "--text", "t.txt", "--strong"]);
         assert!(parse(&a, ColorMode::True).unwrap().strong);
-        expect_err(&["img.png", "--svg", "--strong"], "--svg --text only");
-        expect_err(
-            &["img.png", "--text", "t.txt", "--strong"],
-            "--svg --text only",
-        );
+        let a = args(&["img.png", "--svg", "--strong"]);
+        assert!(parse(&a, ColorMode::True).unwrap().strong);
+        let only = "--svg in ascii mode (and --text) only";
+        expect_err(&["img.png", "--svg", "-m", "braille", "--strong"], only);
+        expect_err(&["img.png", "--text", "t.txt", "--strong"], only);
+        expect_err(&["img.png", "-m", "ascii", "--strong"], only);
         expect_err(
             &["img.png", "--svg", "--text=t.txt", "--strong=1"],
             "takes no value",
