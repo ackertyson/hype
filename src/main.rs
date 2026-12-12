@@ -165,6 +165,7 @@ fn svg_out(opts: &Opts, text: Option<(Vec<u8>, String)>) -> Vec<u8> {
         tint: opts.tint,
         mask: opts.mask.as_deref(),
         strong: opts.strong,
+        pdf: opts.pdf,
     };
     let mut out = Vec::new();
     match opts.mode {
@@ -246,7 +247,10 @@ struct Opts {
     text: Option<String>,
     /// `--vertical`: text set in columns.
     vertical: bool,
+    /// `--svg` or `--pdf`: vector output.
     svg: bool,
+    /// `--pdf`: that output as a PDF.
+    pdf: bool,
     lang: Option<Lang>,
     /// `--tint` strength, percent of the ink (0: off).
     tint: u32,
@@ -294,6 +298,7 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
         text: None,
         vertical: false,
         svg: false,
+        pdf: false,
         lang: None,
         tint: 0,
         mask: None,
@@ -303,6 +308,7 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
     let mut mode = None;
     let mut color = None;
     let mut threshold_given = false;
+    let mut svg = false;
     // The word a bare --text took as its file, for the error if that left
     // no image (`--text img.png`, meant as stdin).
     let mut text_word = None;
@@ -355,7 +361,8 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
                 });
             }
             "--vertical" => opts.vertical = true,
-            "--svg" => opts.svg = true,
+            "--svg" => svg = true,
+            "--pdf" => opts.pdf = true,
             "--lang" => {
                 let val = take(args, &mut i, &mut inline, "lang")?;
                 opts.lang = Some(match val {
@@ -417,6 +424,11 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
         }
         i += 1;
     }
+    if svg && opts.pdf {
+        return Err("--svg and --pdf are alternatives; give one".into());
+    }
+    // From here, `svg` is either: the same drawing, as SVG or PDF.
+    opts.svg = svg || opts.pdf;
     opts.mode = match (mode, &opts.text) {
         (None | Some(Mode::Ascii), Some(_)) => Mode::Ascii,
         (Some(_), Some(_)) => return Err("--text works in ascii mode only".into()),
@@ -428,17 +440,21 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
     if threshold_given && opts.mode != Mode::Braille {
         return Err("--threshold works in braille mode only".into());
     }
+    let flag = if opts.pdf { "--pdf" } else { "--svg" };
     if opts.svg {
         if !cfg!(feature = "svg") {
-            return Err("--svg is not in this build (cargo feature svg)".into());
+            return Err(format!("{flag} is not in this build (cargo feature svg)"));
         }
         if opts.mode == Mode::Block {
-            return Err("--svg draws ascii or braille mode, not block".into());
+            return Err(format!("{flag} draws ascii or braille mode, not block"));
+        }
+        if opts.pdf && opts.mask.is_some() {
+            return Err("--mask works with --svg only, not --pdf".into());
         }
         // A file has no terminal to detect: full color unless asked.
         opts.color = color.unwrap_or(ColorMode::True);
     } else if opts.tint > 0 {
-        return Err("--tint works with --svg only".into());
+        return Err("--tint works with --svg or --pdf only".into());
     } else if opts.mask.is_some() {
         return Err("--mask works with --svg only".into());
     } else if let Some(c) = color {
@@ -449,10 +465,10 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
     }
     // The terminal draws full-width text itself, so only SVG needs glyphs.
     if opts.lang.is_some() && !(opts.svg && opts.text.is_some()) {
-        return Err("--lang works with --svg --text only".into());
+        return Err("--lang works with --svg or --pdf, and --text, only".into());
     }
     if opts.strong && !(opts.svg && opts.mode == Mode::Ascii) {
-        return Err("--strong works with --svg in ascii mode (and --text) only".into());
+        return Err("--strong works with --svg or --pdf in ascii mode (and --text) only".into());
     }
     // Several images are only layered when asked for, so a stray argument or
     // an unexpected glob match stays an error.
@@ -591,6 +607,7 @@ $hOptions:$0
   $b--text$0 [$a<FILE>$0]       Draw the image with this text $d(default: stdin; implies ascii)$0
   $b--vertical$0            Text: top to bottom, in columns from the right
   $b--svg$0                 Vector SVG output, ascii or braille $d(default: ascii)$0
+  $b--pdf$0                 The same as a PDF $d(all SVG options but --mask)$0
   $b--lang$0 $a<LANG>$0         SVG text: draw CJK with $yja$0 or $yzh$0 glyph data $d(installed apart)$0
   $b--tint$0 [$a<N>$0]          SVG: tint cells to carry tone glyphs can't $d(0-100, default 50)$0
   $b--mask$0 $a<TEXT>$0         SVG: overlay provided text as mask $d(sees example below)$0
@@ -634,6 +651,8 @@ $hOutput contract$0 $d(for scripts and agents)$0
   - --svg ({SVG}): one SVG document, then a newline. 1x2-unit
     cells, full color unless -c is given. Glyphs: Recursive (c) The
     Recursive Project Authors; --lang: Noto Sans CJK (c) Adobe; SIL OFL.
+  - --pdf: one single-page PDF document (binary), then a newline; the
+    same drawing, 7.5pt per cell unit. SVG options apply, except --mask.
   - --mask TEXT: the image shows only through the letters of TEXT, set in
     bold Recursive, scaled to fit and centered; elsewhere is plain
     background. Printable ASCII, backslash-escaped newlines and whitespace
@@ -657,6 +676,7 @@ $hExamples:$0
   $bhype$0 logo.png --text chapter.txt  $d# the image drawn in a book's words$0
   $bfortune$0 | $bhype$0 logo.png --text    $d# ...or in piped text$0
   $bhype$0 photo.jpg -w 200 --svg --light > print.svg  $d# vector art to print$0
+  $bhype$0 photo.jpg -w 200 --pdf --light > print.pdf  $d# ...or as a PDF$0
   $bhype$0 ink.png --svg --text book.txt --mask MASK\\nTHIS > scroll.svg
   $bhype$0 ink.png --svg --text sutra.txt --lang ja --vertical > scroll.svg
 ";
@@ -992,7 +1012,31 @@ mod tests {
             "invalid number for --tint",
         );
         expect_err(&["--svg", "--tint", "img.png"], "invalid number for --tint");
-        expect_err(&["img.png", "--tint"], "--svg only");
+        expect_err(&["img.png", "--tint"], "--svg or --pdf only");
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn parse_args_pdf() {
+        // The SVG's drawing and its options, as a PDF.
+        let a = args(&["img.png", "--pdf", "--text", "--lang", "ja", "--tint"]);
+        let opts = parse(&a, ColorMode::Ansi256).unwrap();
+        assert!(opts.pdf && opts.svg && opts.mode == Mode::Ascii);
+        assert_eq!((opts.color, opts.tint), (ColorMode::True, 50));
+        let opts = parse(
+            &args(&["img.png", "--pdf", "-m", "braille"]),
+            ColorMode::True,
+        );
+        assert!(opts.unwrap().mode == Mode::Braille);
+        let opts = parse(&args(&["img.png", "--svg"]), ColorMode::True).unwrap();
+        assert!(!opts.pdf);
+        expect_err(
+            &["img.png", "--pdf", "-m", "block"],
+            "--pdf draws ascii or braille",
+        );
+        expect_err(&["img.png", "--pdf", "--svg"], "alternatives");
+        expect_err(&["img.png", "--pdf", "--mask", "Hi"], "not --pdf");
+        expect_err(&["img.png", "--pdf=1"], "--pdf takes no value");
     }
 
     #[cfg(feature = "svg")]
@@ -1002,7 +1046,7 @@ mod tests {
         assert!(parse(&a, ColorMode::True).unwrap().strong);
         let a = args(&["img.png", "--svg", "--strong"]);
         assert!(parse(&a, ColorMode::True).unwrap().strong);
-        let only = "--svg in ascii mode (and --text) only";
+        let only = "--svg or --pdf in ascii mode (and --text) only";
         expect_err(&["img.png", "--svg", "-m", "braille", "--strong"], only);
         expect_err(&["img.png", "--text", "t.txt", "--strong"], only);
         expect_err(&["img.png", "-m", "ascii", "--strong"], only);
@@ -1058,8 +1102,9 @@ mod tests {
             "missing value for --lang",
         );
         // Without effect: the terminal needs no glyph data, nor does an image.
-        expect_err(&["img.png", "--text", "--lang", "ja"], "--svg --text only");
-        expect_err(&["img.png", "--svg", "--lang", "ja"], "--svg --text only");
+        let only = "--svg or --pdf, and --text, only";
+        expect_err(&["img.png", "--text", "--lang", "ja"], only);
+        expect_err(&["img.png", "--svg", "--lang", "ja"], only);
     }
 
     #[cfg(not(feature = "svg"))]

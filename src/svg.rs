@@ -27,6 +27,8 @@ use crate::render::{self, Backdrop, ColorMode};
 use crate::text::{Placed, Text};
 use std::io::Write;
 
+mod pdf;
+
 /// A glyph, labeled (character, index into `WEIGHTS`), and its coverage.
 type Glyph = ((u8, u8), [u8; 8]);
 
@@ -195,8 +197,9 @@ impl std::fmt::Display for Id {
 }
 
 /// How the image is drawn: the color mode, the backdrop, the tint strength
-/// (`--tint`, percent), the `--mask` text, if any, and whether glyphs are
-/// all in the heaviest weight (`--strong`).
+/// (`--tint`, percent), the `--mask` text, if any, whether glyphs are all
+/// in the heaviest weight (`--strong`), and whether the document is a PDF
+/// (`--pdf`, never with a mask) instead of SVG.
 #[derive(Clone, Copy)]
 pub struct Style<'a> {
     pub color: ColorMode,
@@ -204,6 +207,7 @@ pub struct Style<'a> {
     pub tint: u32,
     pub mask: Option<&'a str>,
     pub strong: bool,
+    pub pdf: bool,
 }
 
 impl Style<'_> {
@@ -544,7 +548,7 @@ fn write_mask(out: &mut Vec<u8>, text: &str, w: usize, h: usize) {
 }
 
 /// The SVG document: background, the shapes used (full-width ones from
-/// `font`), then the marks, inside the mask if there is one.
+/// `font`), then the marks, inside the mask if there is one. Or the PDF.
 fn write(
     out: &mut Vec<u8>,
     cols: usize,
@@ -553,6 +557,9 @@ fn write(
     style: Style,
     font: Option<&Font>,
 ) {
+    if style.pdf {
+        return pdf::write(out, cols, rows, marks, style, font);
+    }
     let (paper, ink) = if style.backdrop.light {
         ("#fff", "#000")
     } else {
@@ -681,6 +688,7 @@ mod tests {
             tint,
             mask: None,
             strong: false,
+            pdf: false,
         }
     }
 
