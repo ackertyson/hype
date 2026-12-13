@@ -347,6 +347,26 @@ impl Cells {
     }
 }
 
+/// `render::flatten`, and on a light background a shadow lift first
+/// (v' = 255 (v/255)^(1/1.5), done here on the inverted values): ink on
+/// paper is lighter than its backdrop, so the shades of near-black ink all
+/// read as black, and a dark area's detail is lost. Chosen by eye on prints
+/// over stronger lifts (which wash out the brights) and over a curve that
+/// lifts only the shadows (no better); the terminal's `--light` is
+/// unchanged, as it looked slightly worse there.
+fn flatten(img: &mut Image, backdrop: Backdrop) {
+    render::flatten(img, backdrop);
+    if !backdrop.light {
+        return;
+    }
+    let lift: [u8; 256] = std::array::from_fn(|v| {
+        255 - (255.0 * ((255 - v) as f32 / 255.0).powf(1.0 / 1.5)).round() as u8
+    });
+    for p in &mut img.pixels {
+        (p.r, p.g, p.b) = (lift[p.r as usize], lift[p.g as usize], lift[p.b as usize]);
+    }
+}
+
 /// ASCII mode, or `--text` if given, as SVG, from the same layout as the
 /// terminal's (`Text::place`); full-width characters are drawn from `font`.
 pub fn ascii(
@@ -356,7 +376,7 @@ pub fn ascii(
     font: Option<&Font>,
     out: &mut Vec<u8>,
 ) {
-    render::flatten(img, style.backdrop);
+    flatten(img, style.backdrop);
     // --text keeps every weight here: ascii mode's ink picks its weights.
     let cells = Cells::new(img, text.is_none() && style.strong);
     let (cols, rows) = (img.cols(), img.rows());
@@ -471,7 +491,7 @@ fn wide_glyph<'a>(
 
 /// Braille mode as SVG: lit dots as circles.
 pub fn braille(img: &mut Image, style: Style, threshold: u8, out: &mut Vec<u8>) {
-    render::flatten(img, style.backdrop);
+    flatten(img, style.backdrop);
     let limit = threshold as u32 * 1000;
     let (cols, rows) = (img.cols(), img.rows());
     let mut marks = Vec::new();
@@ -794,9 +814,10 @@ mod tests {
         let s = svg_tinted(&[(20, 40, 60)], ColorMode::True, None, 50);
         let (u, t) = (uses(&s), tints(&s));
         assert_eq!((u.len(), t.len()), (1, 1), "{s}");
-        assert!(u[0].ends_with("fill=\"#14283c\"/>"), "{s}");
+        // The ink is the shadow-lifted (47, 74, 97).
+        assert!(u[0].ends_with("fill=\"#2f4a61\"/>"), "{s}");
         // 255 - (255 - c) / 2 per channel.
-        assert_eq!(t[0], "<path d=\"M0 0h1v2h-1\" fill=\"#8a949e\"/>");
+        assert_eq!(t[0], "<path d=\"M0 0h1v2h-1\" fill=\"#97a5b0\"/>");
         // Tints sit under the glyphs, with crisp edges so cells don't seam.
         assert!(s.find("crispEdges").unwrap() < s.find(&u[0][..20]).unwrap());
     }
@@ -943,8 +964,9 @@ mod tests {
         assert!(s.contains("fill=\"#fff\"/>"), "paper: {s}");
         let u = uses(&s);
         assert_eq!(u.len(), 1, "{s}");
+        // In its color, shadow-lifted: (20, 40, 60) is drawn (47, 74, 97).
         assert!(
-            u[0].contains("x=\"1\"") && u[0].ends_with("fill=\"#14283c\"/>"),
+            u[0].contains("x=\"1\"") && u[0].ends_with("fill=\"#2f4a61\"/>"),
             "{s}"
         );
     }

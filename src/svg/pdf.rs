@@ -522,10 +522,10 @@ mod tests {
             page.contains("7.5 0 0 -7.5 0 15 cm\n1 1 1 rg\n0 0 2 2 re f\n"),
             "{page}"
         );
-        // The tint as in the SVG (#8a949e), then the glyph in its color.
-        assert!(page.contains(".541 .58 .62 rg\n0 0 1 2 re f\n"), "{page}");
+        // The tint as in the SVG (#97a5b0), then the glyph in its color.
+        assert!(page.contains(".592 .647 .69 rg\n0 0 1 2 re f\n"), "{page}");
         assert!(
-            page.contains(".078 .157 .235 rg\nq 1 0 0 1 0 0 cm /F0 Do Q\n"),
+            page.contains(".184 .29 .38 rg\nq 1 0 0 1 0 0 cm /F0 Do Q\n"),
             "{page}"
         );
         assert!(objs[4].contains("/Subtype/Form/BBox[-2 -2 4 4]"), "{s}");
