@@ -32,6 +32,9 @@ mod pdf;
 /// A glyph, labeled (character, index into `WEIGHTS`), and its coverage.
 type Glyph = ((u8, u8), [u8; 8]);
 
+/// The ramp of all weights.
+const FULL: render::Ramp<(u8, u8)> = render::Ramp::new(&RAMP, &RAMP, false, 0);
+
 /// `render::letter_inks` for each weight, upright and italic: text in a
 /// cell is shown as bright as an average lowercase letter of the weight and
 /// style drawn there, but no glyph is brightened more than the thinnest.
@@ -312,21 +315,21 @@ impl Cells {
     fn new(img: &Image, strong: bool) -> Self {
         let cols = img.cols();
         let heavy: Vec<Glyph>;
-        let ramp: &[Glyph] = if strong {
+        let ramp = if strong {
             let w = (WEIGHTS.len() - 1) as u8;
             heavy = RAMP
                 .iter()
                 .filter(|((ch, wt), _)| *ch == b' ' || *wt == w)
                 .copied()
                 .collect();
-            &heavy
+            render::Ramp::new(&heavy, &heavy, false, 0)
         } else {
-            &RAMP
+            FULL
         };
         let cells = (0..cols * img.rows())
             .map(|i| {
                 let sub = img.cell(i % cols, i / cols);
-                let &(glyph, cov) = render::ascii_glyph(&sub, ramp);
+                let (&(glyph, cov), _) = render::ascii_glyph(&sub, &ramp, i);
                 (glyph.0 != b' ').then_some(Cell { sub, glyph, cov })
             })
             .collect();

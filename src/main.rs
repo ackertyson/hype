@@ -632,7 +632,7 @@ fn visible_width(s: &str) -> usize {
 /// Help text, shown beside the logo on a wide enough terminal. Style tags:
 /// `$h` heading, `$b` bold, `$a` argument, `$y` value, `$d` dim, `$0` reset.
 const HELP_TOP: &str = "\
-$bhype$0 {VERSION} \u{2014} high-performance converter from image to high-fidelity terminal text art
+$bhype$0 {VERSION} \u{2014} images as terminal text art
 
 $hUsage:$0 $bhype$0 $a<IMAGE>$0 [OPTIONS]
        $bhype$0 $b--layer$0 $a<IMAGE>$0... [OPTIONS]
@@ -644,17 +644,17 @@ $hOptions:$0
   $b-c$0, $b--color$0 $a<MODE>$0    $ytrue$0, $y256$0, $ygray$0 $d(default: auto-detected, here {COLOR})$0
   $b-t$0, $b--threshold$0 $a<N>$0   Braille: dots fainter than N stay unlit $d(default: 40)$0
   $b-b$0, $b--bg$0 $a<COLOR>$0      Flatten transparency onto $yblack$0, $ywhite$0 or $yR,G,B$0
-  $b--light$0               Draw for a light background $d(light theme, or paper)$0
-  $b--text$0 [$a<FILE>$0]       Draw the image with this text $d(default: stdin; implies ascii)$0
+  $b--light$0               Draw for a light background or paper
+  $b--text$0 [$a<FILE>$0]       Draw with this text $d(default: stdin; implies ascii)$0
   $b--vertical$0            Text: top to bottom, in columns from the right
   $b--svg$0                 Vector SVG output, ascii or braille $d(default: ascii)$0
   $b--pdf$0                 The same as a PDF $d(all SVG options but --mask)$0
   $b--print-width$0 $a<LEN>$0   PDF: page width, e.g. $y31in$0, $y80cm$0 $d(in, cm, mm, pt)$0
   $b--print-height$0 $a<LEN>$0  PDF: page height $d(one side alone keeps the aspect ratio)$0
-  $b--lang$0 $a<LANG>$0         SVG text: draw CJK with $yja$0 or $yzh$0 glyph data $d(installed apart)$0
-  $b--tint$0 [$a<N>$0]          SVG: tint cells to carry tone glyphs can't $d(0-100, default 50)$0
-  $b--mask$0 $a<TEXT>$0         SVG: overlay provided text as mask $d(sees example below)$0
-  $b--strong$0              SVG ascii/text: heaviest weight only $d(richer on paper)$0
+  $b--lang$0 $a<LANG>$0         SVG text: CJK glyph data, $yja$0 or $yzh$0
+  $b--tint$0 [$a<N>$0]          SVG: tint behind glyphs $d(0-100, default 50)$0
+  $b--mask$0 $a<TEXT>$0         SVG: show the image only inside TEXT
+  $b--strong$0              SVG ascii/text: heaviest weight only
   $b-l$0, $b--layer$0           Overlay further images, in order, on the first
   $b-h$0, $b--help$0, $bhelp$0      Show this help
   $b-v$0, $b--version$0         Show version
@@ -662,7 +662,7 @@ $hOptions:$0
 $hModes:$0
   $yblock$0     Half blocks and quadrants, highest color fidelity.
   $ybraille$0   2x4 dots per cell in one color, highest edge fidelity.
-  $yascii$0     Printable ASCII only: density ramp, shape-matched at edges.
+  $yascii$0     Printable ASCII only, shape-matched at edges.
             With --text, the input text in reading order.
 ";
 
@@ -682,27 +682,19 @@ $hOutput contract$0 $d(for scripts and agents)$0
     assumed dark, or light with --light. Braille and ascii leave areas
     near it blank (-t measures faintness from it).
   - --text: whitespace collapsed, punctuation made ASCII, repeated as
-    needed. Full-width CJK is kept, two columns each, over two lit cells
-    (line breaks inside it dropped). --svg draws it only with --lang,
-    from noto-<lang>.bin in $HYPE_DATA, else ../share/hype beside the
-    executable's directory; characters it lacks are dropped (all of them
-    without --lang, with a warning). Other
-    non-ASCII dropped. Gutenberg _italics_ lose the underscores (and are
-    italic in --svg). Left to right; --vertical: top to bottom in columns
-    from the right, CJK punctuation in vertical forms. Neither language
-    nor direction is ever guessed from the text.
+    needed. Full-width CJK is kept, two columns each; other non-ASCII is
+    dropped. --svg draws CJK only with --lang (noto-<lang>.bin in
+    $HYPE_DATA, else ../share/hype beside the executable's directory),
+    dropping characters it lacks; without --lang, all CJK, with a warning.
+    Gutenberg _italics_ lose the underscores (italic in --svg). Language
+    and direction are never guessed from the text.
   - --svg ({SVG}): one SVG document, then a newline. 1x2-unit
     cells, full color unless -c is given. Glyphs: Recursive (c) The
     Recursive Project Authors; --lang: Noto Sans CJK (c) Adobe; SIL OFL.
-  - --pdf: one single-page PDF document (binary), then a newline; the
-    same drawing, 7.5pt per cell unit. SVG options apply, except --mask.
-    --print-width/--print-height set the page size exactly (a unit is
-    required); one alone keeps the art's aspect ratio, both stretch it.
-    -w/-H still set the cells, i.e. the detail.
-  - --mask TEXT: the image shows only through the letters of TEXT, set in
-    bold Recursive, scaled to fit and centered; elsewhere is plain
-    background. Printable ASCII, backslash-escaped newlines and whitespace
-    only; a blank line is an error.
+  - --pdf: one PDF page (binary), then a newline; 7.5pt per cell unit, or
+    the --print-width/--print-height page size. -w/-H still set the cells.
+  - --mask TEXT: printable ASCII and newlines, no blank lines; scaled to
+    fit and centered.
   - Errors: one line \"hype: <message>\" on stderr, exit status 1, also for
     options with no effect (e.g. -t outside braille). A closed pipe is not.
   - Warnings: one line \"hype: warning: <message>\" on stderr; output is

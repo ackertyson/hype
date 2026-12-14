@@ -375,79 +375,79 @@ pub fn render_braille(
     }
 }
 
-/// ASCII density ramp, darkest to brightest, with each glyph's ink coverage (0–255) over a cell's 2×4 subpixels,
-/// measured from Menlo, SF Mono and Monaco and averaged, then scaled so the
-/// densest glyph reads as full brightness.
+/// ASCII density ramp: each glyph's ink coverage (0–255) over a cell's 2×4
+/// subpixels, measured from Menlo, SF Mono and Monaco and averaged, then
+/// scaled so the densest glyph reads as full brightness; by total coverage.
 const GLYPHS: [(u8, [u8; 8]); 69] = [
     (b' ', [0, 0, 0, 0, 0, 0, 0, 0]),
+    (b'`', [98, 22, 5, 36, 0, 0, 0, 0]),
     (b'.', [0, 0, 0, 0, 98, 72, 53, 47]),
     (b'\'', [47, 54, 117, 105, 0, 0, 0, 0]),
-    (b'`', [98, 22, 5, 36, 0, 0, 0, 0]),
-    (b'^', [36, 39, 238, 235, 46, 46, 0, 0]),
-    (b'"', [81, 79, 200, 210, 0, 0, 0, 0]),
+    (b'-', [0, 0, 0, 0, 181, 183, 0, 0]),
     (b',', [0, 0, 0, 0, 73, 58, 194, 86]),
+    (b'_', [0, 0, 0, 0, 0, 0, 214, 212]),
     (b':', [0, 0, 124, 111, 76, 65, 50, 47]),
-    (b';', [0, 0, 129, 106, 73, 58, 184, 85]),
-    (b'I', [138, 139, 154, 167, 166, 178, 121, 122]),
-    (b'l', [178, 42, 143, 127, 136, 165, 60, 128]),
+    (b'~', [0, 0, 101, 10, 174, 251, 0, 0]),
+    (b'"', [81, 79, 200, 210, 0, 0, 0, 0]),
     (b'!', [31, 43, 127, 164, 80, 100, 39, 47]),
-    (b'i', [53, 67, 173, 105, 109, 188, 91, 136]),
+    (b';', [0, 0, 129, 106, 73, 58, 184, 85]),
+    (b'^', [36, 39, 238, 235, 46, 46, 0, 0]),
+    (b'/', [0, 83, 19, 246, 252, 19, 98, 0]),
+    (b'+', [0, 0, 82, 108, 255, 255, 10, 11]),
     (b'>', [0, 0, 190, 78, 208, 251, 20, 0]),
     (b'<', [0, 0, 79, 188, 250, 210, 0, 20]),
-    (b'~', [0, 0, 101, 10, 174, 251, 0, 0]),
-    (b'+', [0, 0, 82, 108, 255, 255, 10, 11]),
-    (b'_', [0, 0, 0, 0, 0, 0, 214, 212]),
-    (b'-', [0, 0, 0, 0, 181, 183, 0, 0]),
-    (b'?', [108, 102, 79, 255, 145, 63, 61, 21]),
-    (b']', [150, 117, 40, 230, 40, 230, 144, 160]),
-    (b'[', [95, 169, 196, 73, 196, 73, 143, 158]),
-    (b'}', [179, 28, 152, 143, 128, 213, 212, 47]),
-    (b'{', [21, 182, 137, 159, 206, 137, 41, 214]),
-    (b'1', [62, 55, 187, 225, 81, 252, 124, 154]),
-    (b')', [131, 13, 34, 255, 30, 252, 136, 56]),
-    (b'(', [15, 128, 255, 31, 255, 23, 54, 136]),
     (b'|', [32, 56, 96, 154, 96, 154, 62, 111]),
-    (b'/', [0, 83, 19, 246, 252, 19, 98, 0]),
-    (b't', [31, 1, 255, 162, 255, 43, 28, 131]),
-    (b'f', [27, 188, 255, 215, 234, 37, 49, 6]),
-    (b'j', [2, 112, 141, 189, 4, 255, 179, 201]),
+    (b'?', [108, 102, 79, 255, 145, 63, 61, 21]),
     (b'r', [0, 0, 231, 237, 255, 5, 83, 29]),
-    (b'x', [0, 0, 193, 179, 255, 255, 62, 65]),
-    (b'n', [0, 0, 255, 238, 255, 255, 55, 54]),
-    (b'u', [0, 0, 164, 161, 255, 255, 115, 103]),
-    (b'v', [0, 0, 173, 164, 255, 255, 39, 39]),
-    (b'c', [0, 0, 204, 185, 255, 54, 69, 134]),
-    (b'z', [0, 0, 161, 255, 241, 132, 135, 131]),
-    (b'X', [78, 72, 255, 255, 255, 255, 62, 65]),
-    (b'Y', [77, 73, 255, 255, 144, 158, 27, 30]),
-    (b'U', [72, 68, 255, 255, 255, 255, 103, 99]),
-    (b'J', [77, 121, 12, 255, 69, 255, 142, 64]),
-    (b'C', [80, 149, 255, 58, 255, 65, 67, 136]),
     (b'L', [71, 0, 255, 0, 255, 42, 118, 142]),
-    (b'Q', [110, 111, 255, 255, 255, 255, 93, 255]),
-    (b'0', [100, 99, 255, 255, 255, 255, 93, 92]),
-    (b'O', [110, 111, 255, 255, 255, 255, 94, 97]),
-    (b'Z', [148, 168, 49, 255, 255, 66, 150, 150]),
-    (b'm', [0, 0, 255, 255, 255, 255, 74, 77]),
+    (b'(', [15, 128, 255, 31, 255, 23, 54, 136]),
+    (b'c', [0, 0, 204, 185, 255, 54, 69, 134]),
+    (b't', [31, 1, 255, 162, 255, 43, 28, 131]),
+    (b')', [131, 13, 34, 255, 30, 252, 136, 56]),
+    (b'i', [53, 67, 173, 105, 109, 188, 91, 136]),
+    (b'v', [0, 0, 173, 164, 255, 255, 39, 39]),
+    (b'*', [19, 21, 255, 255, 203, 194, 7, 5]),
+    (b'l', [178, 42, 143, 127, 136, 165, 60, 128]),
+    (b'J', [77, 121, 12, 255, 69, 255, 142, 64]),
+    (b'x', [0, 0, 193, 179, 255, 255, 62, 65]),
+    (b'f', [27, 188, 255, 215, 234, 37, 49, 6]),
+    (b'Y', [77, 73, 255, 255, 144, 158, 27, 30]),
+    (b'u', [0, 0, 164, 161, 255, 255, 115, 103]),
+    (b'z', [0, 0, 161, 255, 241, 132, 135, 131]),
+    (b'C', [80, 149, 255, 58, 255, 65, 67, 136]),
     (b'w', [0, 0, 225, 219, 255, 255, 64, 63]),
-    (b'q', [0, 0, 228, 255, 255, 255, 110, 255]),
-    (b'p', [0, 0, 255, 241, 255, 255, 255, 92]),
-    (b'd', [0, 91, 229, 255, 255, 255, 111, 105]),
-    (b'b', [94, 0, 255, 242, 255, 255, 131, 92]),
-    (b'k', [95, 0, 255, 195, 255, 255, 55, 69]),
-    (b'h', [93, 0, 255, 239, 255, 255, 55, 54]),
+    (b'j', [2, 112, 141, 189, 4, 255, 179, 201]),
+    (b'{', [21, 182, 137, 159, 206, 137, 41, 214]),
+    (b'}', [179, 28, 152, 143, 128, 213, 212, 47]),
+    (b'[', [95, 169, 196, 73, 196, 73, 143, 158]),
+    (b']', [150, 117, 40, 230, 40, 230, 144, 160]),
+    (b'n', [0, 0, 255, 238, 255, 255, 55, 54]),
+    (b'1', [62, 55, 187, 225, 81, 252, 124, 154]),
     (b'a', [0, 0, 185, 231, 255, 255, 121, 97]),
     (b'o', [0, 0, 230, 230, 255, 255, 95, 98]),
-    (b'*', [19, 21, 255, 255, 203, 194, 7, 5]),
+    (b'm', [0, 0, 255, 255, 255, 255, 74, 77]),
+    (b'k', [95, 0, 255, 195, 255, 255, 55, 69]),
+    (b'I', [138, 139, 154, 167, 166, 178, 121, 122]),
+    (b'h', [93, 0, 255, 239, 255, 255, 55, 54]),
     (b'#', [35, 63, 255, 255, 255, 255, 55, 37]),
-    (b'M', [94, 91, 255, 255, 255, 255, 52, 54]),
-    (b'W', [81, 77, 255, 255, 255, 255, 65, 64]),
-    (b'&', [116, 60, 255, 134, 255, 255, 134, 131]),
-    (b'8', [107, 118, 255, 255, 255, 255, 104, 108]),
+    (b'Z', [148, 168, 49, 255, 255, 66, 150, 150]),
     (b'%', [106, 28, 255, 242, 237, 255, 34, 108]),
-    (b'B', [151, 94, 255, 255, 255, 255, 137, 87]),
-    (b'@', [73, 89, 255, 255, 255, 255, 165, 126]),
+    (b'X', [78, 72, 255, 255, 255, 255, 62, 65]),
+    (b'd', [0, 91, 229, 255, 255, 255, 111, 105]),
+    (b'W', [81, 77, 255, 255, 255, 255, 65, 64]),
+    (b'M', [94, 91, 255, 255, 255, 255, 52, 54]),
+    (b'b', [94, 0, 255, 242, 255, 255, 131, 92]),
+    (b'&', [116, 60, 255, 134, 255, 255, 134, 131]),
     (b'$', [66, 107, 255, 240, 172, 255, 120, 136]),
+    (b'p', [0, 0, 255, 241, 255, 255, 255, 92]),
+    (b'q', [0, 0, 228, 255, 255, 255, 110, 255]),
+    (b'U', [72, 68, 255, 255, 255, 255, 103, 99]),
+    (b'0', [100, 99, 255, 255, 255, 255, 93, 92]),
+    (b'O', [110, 111, 255, 255, 255, 255, 94, 97]),
+    (b'8', [107, 118, 255, 255, 255, 255, 104, 108]),
+    (b'@', [73, 89, 255, 255, 255, 255, 165, 126]),
+    (b'B', [151, 94, 255, 255, 255, 255, 137, 87]),
+    (b'Q', [110, 111, 255, 255, 255, 255, 93, 255]),
 ];
 
 /// Render an image as ASCII characters: the density ramp in flat areas, and
@@ -455,14 +455,20 @@ const GLYPHS: [(u8, [u8; 8]); 69] = [
 pub fn render_ascii(img: &mut Image, color_mode: ColorMode, backdrop: Backdrop, out: &mut Vec<u8>) {
     flatten(img, backdrop);
     let mut sgr = flat_sgr(color_mode, backdrop);
+    // Fill compensation per glyph, once (powf per cell cost ~2%), in 1/256.
+    let gains = FILL.map(|(_, ink)| (gain(&ink, FILL_INK.0, FILL_INK.1) * 256.0).round() as u32);
 
     let rows = img.rows();
     for row in 0..rows {
         for col in 0..img.cols() {
             let sub = img.cell(col, row);
-            let &(ch, ink) = ascii_glyph(&sub, &GLYPHS);
+            let (&(ch, ink), tone) = ascii_glyph(&sub, &ASCII, row * img.cols() + col);
             if color_mode != ColorMode::Gray && ch != b' ' {
-                let k = sgr.key(ink_mean(&sub, &ink));
+                let c = match tone {
+                    Some(t) => brighten_fixed(ink_mean(&sub, &FILL[t].1), gains[t]),
+                    None => ink_mean(&sub, &ink),
+                };
+                let k = sgr.key(c);
                 sgr.set(out, Some(k), DEFAULT);
             }
             out.push(ch);
@@ -475,27 +481,211 @@ pub fn render_ascii(img: &mut Image, color_mode: ColorMode, backdrop: Backdrop, 
 /// A glyph and its ink coverage over a cell's 2×4 subpixels.
 type Glyph = (u8, [u8; 8]);
 
-/// ASCII mode's glyph for a cell, from a density `ramp` like `GLYPHS`: the
-/// first entry is blank, the rest by increasing mean coverage. Entries are
-/// (label, coverage); only the coverage is read, so a label can carry more
-/// than the character (svg.rs adds the font weight).
-pub(crate) fn ascii_glyph<'a, L>(sub: &[Pixel; 8], ramp: &'a [(L, [u8; 8])]) -> &'a (L, [u8; 8]) {
+/// Total coverage of a glyph's 2×4 subpixels.
+const fn ink_total(cov: &[u8; 8]) -> u32 {
+    let (mut s, mut j) = (0, 0);
+    while j < 8 {
+        s += cov[j] as u32;
+        j += 1;
+    }
+    s
+}
+
+/// Glyphs for ASCII mode, each (label, coverage); only the coverage is read,
+/// so a label can carry more than the character (svg.rs adds the font
+/// weight). Edges are shape-matched against all of `glyphs`; flat areas
+/// ("fill") take one of `fill`, which must include a blank.
+pub(crate) struct Ramp<'a, L> {
+    pub glyphs: &'a [(L, [u8; 8])],
+    fill: &'a [(L, [u8; 8])],
+    /// For each mean luminance (0–255), the run of `fill` glyphs (start,
+    /// length) a flat cell picks from: those within the spread of the tone
+    /// curve's coverage, else the nearest; and the nearest, which sets the
+    /// cell's color whichever is picked. Coverage is on a scale where white
+    /// is the densest fill glyph. Coverage steps are uneven, so indexing by
+    /// luminance would not be; searching per cell made ascii mode ~25%
+    /// slower.
+    flat: [(u16, u16, u16); 256],
+}
+
+impl<'a, L> Ramp<'a, L> {
+    /// With `lift`, fill coverage follows √luminance rather than luminance:
+    /// the glyph's color already carries the cell's tone, so coverage in
+    /// proportion to it darkened midtones twice over. A `spread` (percent of
+    /// the curve's coverage) lets a flat cell take any fill glyph that
+    /// close, so an area is not one glyph repeated; it needs `fill` sorted
+    /// by total coverage. With none, the nearest alone, in any order
+    /// (svg.rs's ramp is sorted before rounding, so its totals dip by a
+    /// unit or two in places).
+    pub(crate) const fn new(
+        glyphs: &'a [(L, [u8; 8])],
+        fill: &'a [(L, [u8; 8])],
+        lift: bool,
+        spread: u64,
+    ) -> Self {
+        let mut dense = 0;
+        let mut i = 0;
+        while i < fill.len() {
+            let c = ink_total(&fill[i].1) as u64;
+            if c > dense {
+                dense = c;
+            }
+            i += 1;
+        }
+        let mut flat = [(0, 1, 0); 256];
+        let mut v = 0;
+        while v < 256 {
+            // Coverage and target both scaled by 256.
+            let t = if lift {
+                (dense * dense * v as u64 * 65536 / 255).isqrt()
+            } else {
+                dense * v as u64 * 256 / 255
+            };
+            let (mut best, mut start, mut len) = (u64::MAX, 0, 0);
+            i = 0;
+            while i < fill.len() {
+                let d = (ink_total(&fill[i].1) as u64 * 256).abs_diff(t);
+                if d < best {
+                    best = d;
+                    (flat[v].0, flat[v].2) = (i as u16, i as u16);
+                }
+                if spread > 0 && t > 0 && d * 100 <= t * spread {
+                    if len == 0 {
+                        start = i;
+                    }
+                    len += 1;
+                }
+                i += 1;
+            }
+            if len > 0 {
+                (flat[v].0, flat[v].1) = (start as u16, len as u16);
+            }
+            v += 1;
+        }
+        Ramp { glyphs, fill, flat }
+    }
+}
+
+/// Fill glyphs, for flat areas, generated by `build/fill.py`: every
+/// printable ASCII glyph whose ink spreads evenly over the cell (variation
+/// over a 4×8 grid at most 1.35 of its mean, measured in Menlo, SF Mono and
+/// Monaco and averaged), leaving out narrow ones (side-to-side variation
+/// over 0.5), whose empty sides tile into stripes (| ! i l). Nothing is even
+/// below ~8% ink, so the darkest steps are dots. Many glyphs at each tone
+/// keep an area from reading as one repeated glyph. Coverage as `GLYPHS`
+/// measures it, but unclipped (largest subpixel 255), so totals stay in
+/// proportion to real ink: clipped, g out-inked @. Real ink in a cell runs
+/// from 3% (.) to 26% (N). By total coverage, as `Ramp`'s spread requires.
+const FILL: [Glyph; 52] = [
+    (b' ', [0, 0, 0, 0, 0, 0, 0, 0]),
+    (b'.', [0, 0, 0, 0, 45, 33, 18, 14]),
+    (b':', [0, 0, 62, 48, 41, 31, 18, 14]),
+    (b'=', [0, 0, 60, 60, 113, 113, 0, 0]),
+    (b'c', [0, 0, 92, 89, 143, 34, 26, 51]),
+    (b'*', [6, 6, 124, 122, 89, 88, 2, 2]),
+    (b'u', [0, 0, 63, 68, 125, 147, 46, 33]),
+    (b'n', [0, 0, 117, 109, 120, 107, 16, 15]),
+    (b'Y', [33, 32, 139, 133, 72, 72, 10, 10]),
+    (b'y', [0, 0, 77, 74, 122, 123, 114, 29]),
+    (b'C', [34, 65, 151, 37, 152, 43, 28, 57]),
+    (b'o', [0, 0, 106, 106, 141, 141, 37, 37]),
+    (b'k', [36, 0, 123, 84, 166, 123, 16, 21]),
+    (b'h', [36, 0, 168, 108, 120, 107, 16, 15]),
+    (b'2', [56, 47, 35, 145, 128, 71, 45, 45]),
+    (b'e', [0, 0, 95, 101, 183, 121, 33, 49]),
+    (b'V', [31, 31, 138, 133, 123, 119, 12, 12]),
+    (b'3', [59, 44, 61, 153, 42, 157, 55, 36]),
+    (b'a', [0, 0, 78, 102, 149, 193, 50, 35]),
+    (b'w', [0, 0, 102, 101, 191, 192, 20, 20]),
+    (b'Z', [71, 75, 29, 148, 160, 50, 46, 50]),
+    (b'X', [33, 32, 132, 125, 135, 142, 20, 20]),
+    (b'S', [47, 57, 170, 55, 48, 171, 52, 42]),
+    (b'p', [0, 0, 112, 111, 134, 138, 113, 37]),
+    (b'd', [0, 33, 102, 154, 141, 142, 44, 32]),
+    (b'P', [65, 45, 145, 162, 168, 50, 18, 0]),
+    (b'b', [33, 0, 157, 113, 134, 142, 42, 37]),
+    (b'q', [0, 0, 102, 115, 141, 152, 43, 115]),
+    (b'5', [63, 62, 166, 83, 52, 156, 55, 34]),
+    (b'A', [19, 19, 124, 128, 173, 177, 18, 18]),
+    (b'E', [64, 69, 179, 70, 167, 49, 40, 44]),
+    (b'K', [30, 32, 187, 103, 163, 143, 18, 22]),
+    (b'6', [26, 48, 171, 81, 155, 140, 37, 42]),
+    (b'G', [37, 61, 151, 43, 152, 173, 30, 55]),
+    (b'9', [50, 44, 136, 159, 84, 170, 42, 17]),
+    (b'm', [0, 0, 157, 139, 179, 179, 24, 24]),
+    (b'%', [44, 11, 200, 103, 101, 199, 10, 39]),
+    (b'$', [24, 39, 176, 104, 81, 210, 41, 48]),
+    (b'#', [16, 27, 153, 173, 173, 152, 19, 12]),
+    (b'g', [0, 0, 104, 109, 146, 144, 113, 133]),
+    (b'O', [47, 47, 147, 147, 145, 145, 38, 38]),
+    (b'D', [71, 29, 142, 153, 152, 157, 45, 19]),
+    (b'&', [54, 26, 167, 57, 168, 216, 54, 45]),
+    (b'8', [46, 49, 151, 147, 155, 163, 44, 44]),
+    (b'R', [71, 39, 168, 156, 179, 150, 20, 22]),
+    (b'@', [29, 39, 153, 171, 166, 148, 64, 51]),
+    (b'B', [69, 42, 172, 157, 156, 169, 43, 29]),
+    (b'Q', [47, 47, 146, 145, 145, 163, 38, 113]),
+    (b'M', [39, 38, 211, 208, 164, 166, 15, 16]),
+    (b'W', [32, 32, 191, 188, 192, 197, 19, 19]),
+    (b'0', [44, 44, 148, 209, 205, 147, 38, 38]),
+    (b'N', [42, 30, 255, 138, 157, 234, 20, 23]),
+];
+
+/// The terminal's ramp: a flat cell takes any fill glyph within 10% of its
+/// tone's coverage (compensation evens out the rest).
+const ASCII: Ramp<u8> = Ramp::new(&GLYPHS, &FILL, true, 10);
+
+/// Fill compensation (`compensate`): every fill glyph shows its cell as
+/// bright as the densest would, so glyphs of a tone differ only in shape;
+/// but none is brightened more than `c` (the lightest letter), as the
+/// darkest dots, fully brightened, glowed.
+const FILL_INK: (u32, u32) = {
+    let mut i = 0;
+    while FILL[i].0 != b'c' {
+        i += 1;
+    }
+    (ink_total(&FILL[FILL.len() - 1].1), ink_total(&FILL[i].1))
+};
+
+/// ASCII mode's glyph for a cell, from a density `ramp`; and if the cell is
+/// flat, the fill glyph (index) its color should be taken under: the
+/// nearest, whichever is picked, so neighbors of one tone share a color (per
+/// glyph, nearly every cell changed color, and output grew by two thirds).
+/// `at` (the cell's index) picks among fill glyphs of the same tone, by a
+/// hash, so output stays deterministic.
+pub(crate) fn ascii_glyph<'a, L>(
+    sub: &[Pixel; 8],
+    ramp: &Ramp<'a, L>,
+    at: usize,
+) -> (&'a (L, [u8; 8]), Option<usize>) {
     let lum = sub.map(|p| lum1000(p.rgb()));
     // An edge is a cell the dark-background fit splits in two.
     let mask = lit_mask(sub, 0);
     if mask != 0 && mask != 0xff {
         // Edges get the glyph whose shape best matches the cell.
-        ramp.iter()
+        let g = ramp
+            .glyphs
+            .iter()
             .min_by_key(|(_, cov)| {
                 (0..8)
                     .map(|i| (lum[i] as i32 / 1000 - cov[i] as i32).pow(2))
                     .sum::<i32>()
             })
-            .unwrap()
+            .unwrap();
+        (g, None)
     } else {
         // Flat areas use the density ramp on the cell's mean luminance.
-        let mean = lum.iter().sum::<u32>() / 8;
-        &ramp[(mean * (ramp.len() as u32 - 1) / 255_000) as usize]
+        let mean = (lum.iter().sum::<u32>() + 4000) / 8000;
+        let (start, len, tone) = ramp.flat[mean as usize];
+        // An integer hash (lowbias32), so neighbors' picks look unrelated.
+        let mut h = at as u32;
+        h ^= h >> 16;
+        h = h.wrapping_mul(0x7feb352d);
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x846ca68b);
+        h ^= h >> 16;
+        let g = &ramp.fill[start as usize + (h % len as u32) as usize];
+        (g, Some(tone as usize))
     }
 }
 
@@ -579,13 +769,39 @@ const LETTER_INKS: (u32, u32) = letter_inks(&GLYPHS);
 /// light background `c` is inverted (`flatten`), so thin glyphs get darker
 /// ink.
 pub(crate) fn compensate(c: Rgb, ink: &[u8], ref_ink: u32, thin: u32) -> Rgb {
+    brighten(c, gain(ink, ref_ink, thin))
+}
+
+/// `compensate`'s scale for a glyph with `ink`, before the 255 limit.
+fn gain(ink: &[u8], ref_ink: u32, thin: u32) -> f32 {
     let cov = ink.iter().map(|&c| c as u32).sum::<u32>().max(thin);
+    (ref_ink as f32 / cov as f32).powf(1.0 / 2.2)
+}
+
+/// Scale `c` by `k`, or as far as its largest channel can go.
+fn brighten(c: Rgb, k: f32) -> Rgb {
     let max = c.r.max(c.g).max(c.b) as f32;
-    let k = (ref_ink as f32 / cov as f32)
-        .powf(1.0 / 2.2)
-        .min(255.0 / max);
+    let k = k.min(255.0 / max);
     // Saturating: max · k is 255 at most, up to float error.
     let s = |v: u8| (v as f32 * k).round() as u8;
+    Rgb {
+        r: s(c.r),
+        g: s(c.g),
+        b: s(c.b),
+    }
+}
+
+/// `brighten` in integers, by `k`/256: per fill cell, the float version
+/// cost ~4% of an ascii run. Only the rare capped case divides.
+fn brighten_fixed(c: Rgb, k: u32) -> Rgb {
+    let max = c.r.max(c.g).max(c.b) as u32;
+    let s = |v: u8| {
+        if max * k <= 255 << 8 {
+            ((v as u32 * k + 128) >> 8) as u8
+        } else {
+            ((v as u32 * 255 + max / 2) / max) as u8
+        }
+    };
     Rgb {
         r: s(c.r),
         g: s(c.g),
@@ -610,7 +826,7 @@ pub fn render_text(
     let (cols, rows) = (img.cols(), img.rows());
     let sub = |col, row| img.cell(col, row);
     let lit: Vec<bool> = (0..rows * cols)
-        .map(|i| ascii_glyph(&sub(i % cols, i / cols), &GLYPHS).0 != b' ')
+        .map(|i| ascii_glyph(&sub(i % cols, i / cols), &ASCII, i).0.0 != b' ')
         .collect();
     // What each cell shows, as laid out; None for unlit cells and the second
     // cell of a full-width character.
@@ -946,6 +1162,30 @@ mod tests {
         let (_, cov) = GLYPHS.iter().find(|(c, _)| *c == out[1]).unwrap();
         let mean = cov.iter().map(|&c| c as u32).sum::<u32>() / 8;
         assert!(mean > 160, "{} has mean coverage {mean}", out[1] as char);
+    }
+
+    #[test]
+    fn ascii_flat_tone_never_reverses() {
+        // Each level's run of fill glyphs starts and ends no lighter than
+        // the last level's; black is blank and white the densest.
+        let runs = ASCII.flat;
+        assert!(runs.windows(2).all(|w| {
+            let ((s0, n0, t0), (s1, n1, t1)) = (w[0], w[1]);
+            s0 <= s1 && s0 + n0 <= s1 + n1 && t0 <= t1
+        }));
+        assert_eq!(runs[0], (0, 1, 0));
+        assert_eq!(runs[255].0 + runs[255].1, FILL.len() as u16);
+    }
+
+    #[test]
+    fn ascii_flat_area_varies_its_glyphs() {
+        let gray = px(128, 128, 128, 255);
+        let out = ascii(&[gray; 2 * 4 * 40], 40);
+        let mut seen: Vec<u8> = out.clone();
+        seen.sort();
+        seen.dedup();
+        assert!(seen.len() > 3, "{}", String::from_utf8_lossy(&out));
+        assert_eq!(out, ascii(&[gray; 2 * 4 * 40], 40), "deterministic");
     }
 
     #[test]
