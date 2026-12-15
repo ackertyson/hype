@@ -631,6 +631,7 @@ fn visible_width(s: &str) -> usize {
 
 /// Help text, shown beside the logo on a wide enough terminal. Style tags:
 /// `$h` heading, `$b` bold, `$a` argument, `$y` value, `$d` dim, `$0` reset.
+/// A line starting with `$s` is shown only in builds with SVG.
 const HELP_TOP: &str = "\
 $bhype$0 {VERSION} \u{2014} images as terminal text art
 
@@ -647,14 +648,14 @@ $hOptions:$0
   $b--light$0               Draw for a light background or paper
   $b--text$0 [$a<FILE>$0]       Draw with this text $d(default: stdin; implies ascii)$0
   $b--vertical$0            Text: top to bottom, in columns from the right
-  $b--svg$0                 Vector SVG output, ascii or braille $d(default: ascii)$0
-  $b--pdf$0                 The same as a PDF $d(all SVG options but --mask)$0
-  $b--print-width$0 $a<LEN>$0   PDF: page width, e.g. $y31in$0, $y80cm$0 $d(in, cm, mm, pt)$0
-  $b--print-height$0 $a<LEN>$0  PDF: page height $d(one side alone keeps the aspect ratio)$0
-  $b--lang$0 $a<LANG>$0         SVG text: CJK glyph data, $yja$0 or $yzh$0
-  $b--tint$0 [$a<N>$0]          SVG: tint behind glyphs $d(0-100, default 50)$0
-  $b--mask$0 $a<TEXT>$0         SVG: show the image only inside TEXT
-  $b--strong$0              SVG ascii/text: heaviest weight only
+$s  $b--svg$0                 Vector SVG output, ascii or braille $d(default: ascii)$0
+$s  $b--pdf$0                 Vector PDF output, like --svg $d(but no --mask)$0
+$s  $b--print-width$0 $a<LEN>$0   PDF: page width, e.g. $y31in$0, $y80cm$0 $d(in, cm, mm, pt)$0
+$s  $b--print-height$0 $a<LEN>$0  PDF: page height $d(one side alone keeps the aspect ratio)$0
+$s  $b--lang$0 $a<LANG>$0         SVG text: CJK glyph data, $yja$0 or $yzh$0
+$s  $b--tint$0 [$a<N>$0]          SVG: tint behind glyphs $d(0-100; 50 without N)$0
+$s  $b--mask$0 $a<TEXT>$0         SVG: show the image only inside TEXT
+$s  $b--strong$0              SVG ascii/text: heaviest weight only
   $b-l$0, $b--layer$0           Overlay further images, in order, on the first
   $b-h$0, $b--help$0, $bhelp$0      Show this help
   $b-v$0, $b--version$0         Show version
@@ -683,18 +684,21 @@ $hOutput contract$0 $d(for scripts and agents)$0
     near it blank (-t measures faintness from it).
   - --text: whitespace collapsed, punctuation made ASCII, repeated as
     needed. Full-width CJK is kept, two columns each; other non-ASCII is
-    dropped. --svg draws CJK only with --lang (noto-<lang>.bin in
-    $HYPE_DATA, else ../share/hype beside the executable's directory),
-    dropping characters it lacks; without --lang, all CJK, with a warning.
-    Gutenberg _italics_ lose the underscores (italic in --svg). Language
-    and direction are never guessed from the text.
-  - --svg ({SVG}): one SVG document, then a newline. 1x2-unit
-    cells, full color unless -c is given. Glyphs: Recursive (c) The
-    Recursive Project Authors; --lang: Noto Sans CJK (c) Adobe; SIL OFL.
-  - --pdf: one PDF page (binary), then a newline; 7.5pt per cell unit, or
-    the --print-width/--print-height page size. -w/-H still set the cells.
-  - --mask TEXT: printable ASCII and newlines, no blank lines; scaled to
-    fit and centered.
+    dropped. Gutenberg _italics_ lose the underscores. Direction is never
+    guessed from the text.
+$s    In --svg, CJK needs --lang (noto-<lang>.bin in $HYPE_DATA, else
+$s    share/hype beside the executable's directory, else the source's
+$s    build/data); characters the font lacks are dropped. Without --lang,
+$s    all CJK is dropped, with a warning. Italics are drawn italic.
+$s    Language is never guessed either.
+$s  - --svg: stdout is instead one SVG document, then a newline. 1x2-unit
+$s    cells, full color unless -c is given. Glyphs: Recursive (c) The
+$s    Recursive Project Authors; --lang: Noto Sans CJK (c) Adobe; SIL OFL.
+$s  - --pdf: stdout is instead one PDF page (binary), then a newline; 7.5pt
+$s    per cell unit, or the --print-width/--print-height page size. -w/-H
+$s    still set the cells.
+$s  - --mask TEXT: printable ASCII and newlines, no blank lines; scaled to
+$s    fit and centered.
   - Errors: one line \"hype: <message>\" on stderr, exit status 1, also for
     options with no effect (e.g. -t outside braille). A closed pipe is not.
   - Warnings: one line \"hype: warning: <message>\" on stderr; output is
@@ -703,6 +707,7 @@ $hOutput contract$0 $d(for scripts and agents)$0
 $hFormats:$0     {FORMATS} $d(this build)$0
 $hEnvironment:$0 COLORTERM=truecolor or 24bit enables 24-bit color by default;
              NO_COLOR gives plain help text (image output is unaffected).
+$s             HYPE_DATA sets the directory of --lang data files.
 
 $hExamples:$0
   $bhype$0 logo.png                     $d# fit the terminal width$0
@@ -713,10 +718,10 @@ $hExamples:$0
   $bhype$0 -l frame.png icon.png        $d# icon centered over frame$0
   $bhype$0 logo.png --text chapter.txt  $d# the image drawn in a book's words$0
   $bfortune$0 | $bhype$0 logo.png --text    $d# ...or in piped text$0
-  $bhype$0 photo.jpg -w 200 --svg --light > print.svg  $d# vector art to print$0
-  $bhype$0 photo.jpg -w 200 --pdf --light --print-height 30in > print.pdf
-  $bhype$0 ink.png --svg --text book.txt --mask MASK\\nTHIS > scroll.svg
-  $bhype$0 ink.png --svg --text sutra.txt --lang ja --vertical > scroll.svg
+$s  $bhype$0 photo.jpg -w 200 --svg --light > print.svg  $d# vector art to print$0
+$s  $bhype$0 photo.jpg -w 200 --pdf --light --print-height 30in > print.pdf
+$s  $bhype$0 ink.png --svg --text book.txt --mask $'MASK\\nTHIS' > scroll.svg
+$s  $bhype$0 ink.png --svg --text sutra.txt --lang ja --vertical > scroll.svg
 ";
 
 fn print_help(color: ColorMode, light: bool) {
@@ -738,18 +743,17 @@ fn print_help(color: ColorMode, light: bool) {
         _ => "256",
     };
     let style = |text: &str| {
-        let mut s = text
+        let mut s: String = text
+            .split_inclusive('\n')
+            .filter_map(|line| match line.strip_prefix("$s") {
+                Some(line) => cfg!(feature = "svg").then_some(line),
+                None => Some(line),
+            })
+            .collect();
+        s = s
             .replace("{VERSION}", VERSION)
             .replace("{COLOR}", detected)
-            .replace("{FORMATS}", &formats.join(", "))
-            .replace(
-                "{SVG}",
-                if cfg!(feature = "svg") {
-                    "in this build"
-                } else {
-                    "not in this build"
-                },
-            );
+            .replace("{FORMATS}", &formats.join(", "));
         for (tag, esc) in [
             ("$h", "\x1b[1;32m"),
             ("$b", "\x1b[1m"),
