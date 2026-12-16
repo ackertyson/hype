@@ -46,36 +46,42 @@ cargo install --locked --path . --features svg
 
 ## Usage
 
-Run `hype help`; it includes an exact output contract for scripts and agents.
+Run `hype help` for complete list of options.
 
 ## Features
 
 ### Rendering modes
 
-- **Block** (default) — Highest color fidelity: each cell gets the half-block or quadrant glyph (`▀▄▌▐▘▝▖▗▚▞`…) and color pair that best fits it.
-- **Braille** — One color per cell, finer edges than block.
-- **ASCII** — Printable ASCII only: glyphs matched by shape at edges, varied evenly inked glyphs in flat areas.
+- **Block** (default) — Highest color fidelity: each cell gets the half-block or quadrant glyph (`▀▄▌▐▘▝▖▗▚▞`…) and color pair that best fits it
+- **Braille** — One color per cell, finer edges than block
+- **ASCII** — Printable ASCII only: glyphs matched by shape at edges, varied evenly inked glyphs in flat areas
 
 ### Color modes
 
-- **Truecolor** — Detected from `COLORTERM`.
-- **256-color** — The fallback when truecolor isn't detected.
-- **Grayscale** — With `-c gray`, braille and ASCII emit no escape codes.
+- **Truecolor (24-bit)** — Detected from `COLORTERM`
+- **256-color** — The fallback when truecolor isn't detected
+- **Grayscale** — With `-c gray`, braille and ASCII emit no escape codes
 
 ### Other capabilities
 
-- **SVG and PDF** — `--svg` and `--pdf` draw ASCII (including `--text`) and braille as vector art in the [Recursive](https://github.com/arrowtype/recursive) font, for screens or print; `--light` for ink on paper. `--mask TEXT` shows the art only inside TEXT (`--mask $'HYPE\nIT UP'` in bash or zsh, `--mask HYPE\nIT\ UP` in fish). `build/wallpaper.sh art.svg 3840x2160` renders a PNG that fills a screen (needs librsvg and ImageMagick).
-- **Japanese and Chinese text** — `--text` keeps full-width CJK, two cells each; `--vertical` sets text in columns from the right. In SVG, `--lang ja` or `--lang zh` draws it from Noto Sans glyph data you generate (32 MB and 66 MB), from a clone, with Python 3.9 or later:
+- **SVG and PDF** — `--svg` and `--pdf` draw ASCII (including `--text`) and braille as vector art in the [Recursive](https://github.com/arrowtype/recursive) font, for screens or print
+  - `--light` for ink on paper
+  - `--mask TEXT` shows the art only inside TEXT (`--mask $'HYPE\nIT UP'` in bash or zsh, `--mask HYPE\nIT\ UP` in fish)
+  - `build/wallpaper.sh art.svg 3840x2160` renders an SVG to a PNG of that exact size (needs librsvg and ImageMagick)
+- **Japanese and Chinese text** — In the terminal, or in SVG and PDF
+  - `--text` keeps full-width CJK, two cells each
+  - `--vertical` sets text in columns from the right
+  - `--lang ja` or `--lang zh` draws it in SVG and PDF from Noto Sans glyph data, which you generate with Python 3.9 or later:
 
-  ```bash
-  cargo install --locked --path . --features svg
-  build/data.sh ja        # or zh; about 10 minutes (zh 20)
-  ```
+    ```bash
+    cargo install --locked --path . --features svg
+    build/data.sh ja        # or zh; about 10 minutes (zh 20)
+    ```
 
-  hype finds it in the clone it was built from; if you delete the clone, move the file to `share/hype` beside the binary's directory (e.g. `~/.cargo/share/hype`) or to `$HYPE_DATA`.
-- **Light backgrounds** — Braille and ASCII assume a dark terminal; `--light` draws for a light one.
-- **Transparency** — Shows the terminal's background, or is flattened onto `--bg` (black, white or R,G,B).
-- **Sizing** — Fits the terminal width, keeping the aspect ratio, unless `-w` or `-H` is given.
+    hype finds the data in the clone it was built from; if you delete the clone, move the file to `share/hype` beside the binary's directory (e.g. `~/.cargo/share/hype`) or to `$HYPE_DATA`.
+- **Light backgrounds** — Braille and ASCII assume a dark terminal; `--light` draws for a light one
+- **Transparency** — Shows the terminal's background, or is flattened onto `--bg` (black, white or R,G,B)
+- **Sizing** — Fits the terminal width, keeping the aspect ratio, unless `-w` or `-H` is given
 
 ## License
 

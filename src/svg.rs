@@ -33,7 +33,7 @@ mod pdf;
 type Glyph = ((u8, u8), [u8; 8]);
 
 /// The ramp of all weights.
-const FULL: render::Ramp<(u8, u8)> = render::Ramp::new(&RAMP, &RAMP, false, 0);
+const FULL: render::Ramp<(u8, u8)> = render::Ramp::new(&RAMP, &RAMP, false, 0, (0, 0));
 
 /// `render::letter_inks` for each weight, upright and italic: text in a
 /// cell is shown as bright as an average lowercase letter of the weight and
@@ -322,7 +322,7 @@ impl Cells {
                 .filter(|((ch, wt), _)| *ch == b' ' || *wt == w)
                 .copied()
                 .collect();
-            render::Ramp::new(&heavy, &heavy, false, 0)
+            render::Ramp::new(&heavy, &heavy, false, 0, (0, 0))
         } else {
             FULL
         };

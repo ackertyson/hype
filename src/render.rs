@@ -457,12 +457,16 @@ pub fn render_ascii(img: &mut Image, color_mode: ColorMode, backdrop: Backdrop, 
     let mut sgr = flat_sgr(color_mode, backdrop);
     // Fill compensation per glyph, once (powf per cell cost ~2%), in 1/256.
     let gains = FILL.map(|(_, ink)| (gain(&ink, FILL_INK.0, FILL_INK.1) * 256.0).round() as u32);
+    let ramp = match color_mode {
+        ColorMode::Gray => &ASCII_GRAY,
+        _ => &ASCII,
+    };
 
     let rows = img.rows();
     for row in 0..rows {
         for col in 0..img.cols() {
             let sub = img.cell(col, row);
-            let (&(ch, ink), tone) = ascii_glyph(&sub, &ASCII, row * img.cols() + col);
+            let (&(ch, ink), tone) = ascii_glyph(&sub, ramp, row * img.cols() + col);
             if color_mode != ColorMode::Gray && ch != b' ' {
                 let c = match tone {
                     Some(t) => brighten_fixed(ink_mean(&sub, &FILL[t].1), gains[t]),
@@ -516,12 +520,14 @@ impl<'a, L> Ramp<'a, L> {
     /// close, so an area is not one glyph repeated; it needs `fill` sorted
     /// by total coverage. With none, the nearest alone, in any order
     /// (svg.rs's ramp is sorted before rounding, so its totals dip by a
-    /// unit or two in places).
+    /// unit or two in places). A `floor` (luminance, percent) keeps coverage,
+    /// from that luminance up, at or above that percent of the densest's.
     pub(crate) const fn new(
         glyphs: &'a [(L, [u8; 8])],
         fill: &'a [(L, [u8; 8])],
         lift: bool,
         spread: u64,
+        floor: (usize, u64),
     ) -> Self {
         let mut dense = 0;
         let mut i = 0;
@@ -536,11 +542,15 @@ impl<'a, L> Ramp<'a, L> {
         let mut v = 0;
         while v < 256 {
             // Coverage and target both scaled by 256.
-            let t = if lift {
+            let mut t = if lift {
                 (dense * dense * v as u64 * 65536 / 255).isqrt()
             } else {
                 dense * v as u64 * 256 / 255
             };
+            let least = dense * 256 * floor.1 / 100;
+            if v >= floor.0 && t < least {
+                t = least;
+            }
             let (mut best, mut start, mut len) = (u64::MAX, 0, 0);
             i = 0;
             while i < fill.len() {
@@ -632,8 +642,14 @@ const FILL: [Glyph; 52] = [
 ];
 
 /// The terminal's ramp: a flat cell takes any fill glyph within 10% of its
-/// tone's coverage (compensation evens out the rest).
-const ASCII: Ramp<u8> = Ramp::new(&GLYPHS, &FILL, true, 10);
+/// tone's coverage (compensation evens out the rest). Few light glyphs are
+/// even enough for fill, so dark areas would be nearly all '=' and 'c'; as
+/// color carries their tone, they take the midtones' letters instead, down to
+/// the darkest, which fade out in dots.
+const ASCII: Ramp<u8> = Ramp::new(&GLYPHS, &FILL, true, 10, (25, 60));
+
+/// Without color, coverage is the only tone, so it follows the whole curve.
+const ASCII_GRAY: Ramp<u8> = Ramp::new(&GLYPHS, &FILL, true, 10, (0, 0));
 
 /// Fill compensation (`compensate`): every fill glyph shows its cell as
 /// bright as the densest would, so glyphs of a tone differ only in shape;
@@ -1168,13 +1184,14 @@ mod tests {
     fn ascii_flat_tone_never_reverses() {
         // Each level's run of fill glyphs starts and ends no lighter than
         // the last level's; black is blank and white the densest.
-        let runs = ASCII.flat;
-        assert!(runs.windows(2).all(|w| {
-            let ((s0, n0, t0), (s1, n1, t1)) = (w[0], w[1]);
-            s0 <= s1 && s0 + n0 <= s1 + n1 && t0 <= t1
-        }));
-        assert_eq!(runs[0], (0, 1, 0));
-        assert_eq!(runs[255].0 + runs[255].1, FILL.len() as u16);
+        for runs in [ASCII.flat, ASCII_GRAY.flat] {
+            assert!(runs.windows(2).all(|w| {
+                let ((s0, n0, t0), (s1, n1, t1)) = (w[0], w[1]);
+                s0 <= s1 && s0 + n0 <= s1 + n1 && t0 <= t1
+            }));
+            assert_eq!(runs[0], (0, 1, 0));
+            assert_eq!(runs[255].0 + runs[255].1, FILL.len() as u16);
+        }
     }
 
     #[test]
@@ -1186,6 +1203,8 @@ mod tests {
         seen.dedup();
         assert!(seen.len() > 3, "{}", String::from_utf8_lossy(&out));
         assert_eq!(out, ascii(&[gray; 2 * 4 * 40], 40), "deterministic");
+        // In color, so do dark areas, down to the dots.
+        assert!(ASCII.flat[25..].iter().all(|&(_, n, _)| n > 3));
     }
 
     #[test]
