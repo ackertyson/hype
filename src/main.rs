@@ -29,14 +29,14 @@ use std::io::{IsTerminal, Write};
 use std::process;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const LOGO: &[u8] = include_bytes!("../banana.png");
+const LOGO: &[u8] = include_bytes!("../assets/banana.png");
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let opts = match parse_args(&args, detect_color_support()) {
         Ok(Command::Render(opts)) => opts,
         Ok(Command::Help { color, light }) => return print_help(color, light),
-        Ok(Command::Version) => return emit(format!("hype {VERSION}\n").as_bytes()),
+        Ok(Command::Version) => return emit(format!("hype v{VERSION}\n").as_bytes()),
         Err(e) => fail(&e),
     };
 
@@ -633,13 +633,13 @@ fn visible_width(s: &str) -> usize {
 /// `$h` heading, `$b` bold, `$a` argument, `$y` value, `$d` dim, `$0` reset.
 /// A line starting with `$s` is shown only in builds with SVG.
 const HELP_TOP: &str = "\
-$bhype$0 {VERSION} \u{2014} images as terminal text art
+$bhype$0 v{VERSION} \u{2014} Render images as high-fidelity terminal text art
 
 $hUsage:$0 $bhype$0 $a<IMAGE>$0 [OPTIONS]
        $bhype$0 $b--layer$0 $a<IMAGE>$0... [OPTIONS]
 
 $hOptions:$0
-  $b-w$0, $b--width$0 $a<N>$0       Width in columns $d(default: fit -H, else terminal width)$0
+  $b-w$0, $b--width$0 $a<N>$0       Width in columns $d(default: full width, or scale to -H)$0
   $b-H$0, $b--height$0 $a<N>$0      Height in rows $d(default: keep the image's aspect ratio)$0
   $b-m$0, $b--mode$0 $a<MODE>$0     $yblock$0, $ybraille$0, $yascii$0 $d(default: block)$0
   $b-c$0, $b--color$0 $a<MODE>$0    $ytrue$0, $y256$0, $ygray$0 $d(default: auto-detected, here {COLOR})$0
@@ -651,9 +651,9 @@ $hOptions:$0
 $s  $b--svg$0                 Vector SVG output, ascii or braille $d(default: ascii)$0
 $s  $b--pdf$0                 Vector PDF output, like --svg $d(but no --mask)$0
 $s  $b--print-width$0 $a<LEN>$0   PDF: page width, e.g. $y31in$0, $y80cm$0 $d(in, cm, mm, pt)$0
-$s  $b--print-height$0 $a<LEN>$0  PDF: page height $d(one side alone keeps the aspect ratio)$0
+$s  $b--print-height$0 $a<LEN>$0  PDF: page height $d(width or height alone keeps aspect)$0
 $s  $b--lang$0 $a<LANG>$0         SVG text: CJK glyph data, $yja$0 or $yzh$0
-$s  $b--tint$0 [$a<N>$0]          SVG: tint behind glyphs $d(0-100; 50 without N)$0
+$s  $b--tint$0 [$a<N>$0]          SVG: tint behind glyphs $d(0-100, default: 50)$0
 $s  $b--mask$0 $a<TEXT>$0         SVG: show the image only inside TEXT
 $s  $b--strong$0              SVG ascii/text: heaviest weight only
   $b-l$0, $b--layer$0           Overlay further images, in order, on the first

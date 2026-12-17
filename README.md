@@ -1,15 +1,15 @@
 # hype
 
-Render images as text art in the terminal, or as SVG (opt-in build feature).
+Render images as high-fidelity terminal text art, or as SVG (opt-in build feature).
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="hype-dark.png">
-  <img alt="hype logo" src="hype-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/hype-dark.png">
+  <img alt="hype logo" src="assets/hype-light.png">
 </picture>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="modes-dark.png">
-  <img alt="The banana image, then hype's block, braille and ASCII renderings of it at 48 columns" src="modes-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/modes-dark.png">
+  <img alt="The banana image, then hype's block, braille and ASCII renderings of it at 48 columns" src="assets/modes-light.png">
 </picture>
 
 *Logo text: 歎異抄, 意訳聖典 (1923), via Japanese Wikisource.*
