@@ -52,9 +52,9 @@ Run `hype help` for complete list of options.
 
 ### Rendering modes
 
-- **Block** (default) — Highest color fidelity: each cell gets the half-block or quadrant glyph (`▀▄▌▐▘▝▖▗▚▞`…) and color pair that best fits it
+- **Block** — Highest color fidelity: each cell gets the half-block or quadrant glyph (`▀▄▌▐▘▝▖▗▚▞`…) and color pair that best fits it
 - **Braille** — One color per cell, finer edges than block
-- **ASCII** — Printable ASCII only: glyphs matched by shape at edges, varied evenly inked glyphs in flat areas
+- **ASCII** (default) — Printable ASCII only: glyphs matched by shape at edges, varied evenly inked glyphs in flat areas
 
 ### Color modes
 

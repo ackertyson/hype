@@ -293,7 +293,7 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
         layer: false,
         width: None,
         height: None,
-        mode: Mode::Block,
+        mode: Mode::Ascii,
         color: default_color,
         threshold: 40,
         bg: None,
@@ -444,9 +444,7 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
     opts.mode = match (mode, &opts.text) {
         (None | Some(Mode::Ascii), Some(_)) => Mode::Ascii,
         (Some(_), Some(_)) => return Err("--text works in ascii mode only".into()),
-        // SVG draws ascii or braille, so it defaults to ascii.
-        (None, None) if opts.svg => Mode::Ascii,
-        (m, None) => m.unwrap_or(Mode::Block),
+        (m, None) => m.unwrap_or(Mode::Ascii),
     };
     // Options that would have no effect are errors, not silently ignored.
     if threshold_given && opts.mode != Mode::Braille {
@@ -641,7 +639,7 @@ $hUsage:$0 $bhype$0 $a<IMAGE>$0 [OPTIONS]
 $hOptions:$0
   $b-w$0, $b--width$0 $a<N>$0       Width in columns $d(default: full width, or scale to -H)$0
   $b-H$0, $b--height$0 $a<N>$0      Height in rows $d(default: keep the image's aspect ratio)$0
-  $b-m$0, $b--mode$0 $a<MODE>$0     $yblock$0, $ybraille$0, $yascii$0 $d(default: block)$0
+  $b-m$0, $b--mode$0 $a<MODE>$0     $yblock$0, $ybraille$0, $yascii$0 $d(default: ascii)$0
   $b-c$0, $b--color$0 $a<MODE>$0    $ytrue$0, $y256$0, $ygray$0 $d(default: auto-detected, here {COLOR})$0
   $b-t$0, $b--threshold$0 $a<N>$0   Braille: dots fainter than N stay unlit $d(default: 40)$0
   $b-b$0, $b--bg$0 $a<COLOR>$0      Flatten transparency onto $yblack$0, $ywhite$0 or $yR,G,B$0
@@ -713,7 +711,7 @@ $hExamples:$0
   $bhype$0 logo.png                     $d# fit the terminal width$0
   $bhype$0 icon.png -w 32 -H 16         $d# exactly 32x16 cells$0
   $bhype$0 logo.png -w 60 -c 256        $d# for a 256-color terminal$0
-  $bhype$0 logo.png -m ascii -c gray    $d# plain ASCII, no escape codes$0
+  $bhype$0 logo.png -c gray             $d# plain ASCII, no escape codes$0
   $bhype$0 logo.png -w 80 > logo.ans    $d# save now, show later with cat$0
   $bhype$0 -l frame.png icon.png        $d# icon centered over frame$0
   $bhype$0 logo.png --text chapter.txt  $d# the image drawn in a book's words$0
@@ -844,6 +842,7 @@ mod tests {
         let a = args(&["photo.png"]);
         let opts = parse(&a, ColorMode::True).unwrap();
         assert_eq!(opts.images, ["photo.png"]);
+        assert!(opts.mode == Mode::Ascii);
         assert!(!opts.light);
     }
 
