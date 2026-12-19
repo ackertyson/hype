@@ -509,15 +509,11 @@ const GLYPHS: [Glyph; 69] = [
 pub fn render_ascii(img: &mut Image, color_mode: ColorMode, backdrop: Backdrop, out: &mut Vec<u8>) {
     flatten(img, backdrop);
     let mut sgr = Sgr::new(color_mode, backdrop.light);
-    // Fill compensation per glyph, once (powf per cell cost ~2%), in 1/256.
-    let gains = FILL.map(|(_, ink)| (gain(&ink, FILL_INK.0, FILL_INK.1) * 256.0).round() as u32);
-    // Edge compensation, for ink ratios in 1/64 steps up to 4, in 1/256.
-    let edge_gains: [u32; 256] =
-        std::array::from_fn(|i| ((i as f32 / 64.0).powf(1.0 / 2.2) * 256.0).round() as u32);
     let ramp = match color_mode {
         ColorMode::Gray => &ASCII_GRAY,
         _ => &ASCII,
     };
+    let comp = Compensation::new(ramp, FILL_THIN);
 
     let rows = img.rows();
     for row in 0..rows {
@@ -525,20 +521,7 @@ pub fn render_ascii(img: &mut Image, color_mode: ColorMode, backdrop: Backdrop, 
             let sub = img.cell(col, row);
             let (&(ch, ink), pick) = ascii_glyph(&sub, ramp, row * img.cols() + col);
             if color_mode != ColorMode::Gray && ch != b' ' {
-                let c = match pick {
-                    Pick::Fill(t) => brighten_fixed(ink_mean(&sub, &FILL[t].1), gains[t]),
-                    // As bright as a glyph with the shape's own ink would
-                    // show it, a fully lit cell taking the densest glyph's
-                    // (as flat cells do the densest fill glyph's), so the
-                    // tone is in the color, whichever glyph of the shape is
-                    // drawn.
-                    Pick::Edge(want) => {
-                        let have = ink_total(&ink);
-                        let r = want * GLYPHS_DENSE * 64 / (8 * 255 * have);
-                        brighten_fixed(ink_mean(&sub, &ink), edge_gains[r.min(255) as usize])
-                    }
-                };
-                let k = sgr.key(c);
+                let k = sgr.key(comp.color(&sub, &ink, &pick));
                 sgr.set(out, Some(k), DEFAULT);
             }
             out.push(ch);
@@ -548,8 +531,54 @@ pub fn render_ascii(img: &mut Image, color_mode: ColorMode, backdrop: Backdrop, 
     }
 }
 
-/// Total coverage of the densest of `GLYPHS` (they are sorted by it).
-const GLYPHS_DENSE: u32 = ink_total(&GLYPHS[GLYPHS.len() - 1].1);
+/// The colors of ascii mode's glyphs where color carries the tone: each is
+/// compensated for its ink (`gain`), so glyphs of a tone differ only in shape.
+pub(crate) struct Compensation<'a, L> {
+    fill: &'a [(L, [u8; 8])],
+    /// Per fill glyph, once (powf per cell cost ~2%), in 1/256.
+    gains: Vec<u32>,
+    /// For edges, by ink ratio in 1/64 steps up to 4, in 1/256.
+    edge_gains: [u32; 256],
+    /// Total coverage of the densest edge glyph.
+    dense: u32,
+}
+
+impl<'a, L> Compensation<'a, L> {
+    /// For glyphs picked from `ramp`, whose `glyphs` and `fill` must both be
+    /// sorted by total coverage. Every fill glyph shows its cell as bright as
+    /// the densest would, but none is brightened more than one of `thin` ink.
+    pub(crate) fn new(ramp: &Ramp<'a, L>, thin: u32) -> Self {
+        let densest = |glyphs: &[(L, [u8; 8])]| ink_total(&glyphs[glyphs.len() - 1].1);
+        let reference = densest(ramp.fill);
+        let fixed = |k: f32| (k * 256.0).round() as u32;
+        Compensation {
+            fill: ramp.fill,
+            gains: ramp
+                .fill
+                .iter()
+                .map(|(_, ink)| fixed(gain(ink, reference, thin)))
+                .collect(),
+            edge_gains: std::array::from_fn(|i| fixed((i as f32 / 64.0).powf(1.0 / 2.2))),
+            dense: densest(ramp.glyphs),
+        }
+    }
+
+    /// The color of a cell drawn in a (nonblank) glyph of coverage `ink`,
+    /// chosen by `pick`.
+    pub(crate) fn color(&self, sub: &[Pixel; 8], ink: &[u8; 8], pick: &Pick) -> Rgb {
+        match *pick {
+            Pick::Fill(t) => brighten_fixed(ink_mean(sub, &self.fill[t].1), self.gains[t]),
+            // As bright as a glyph with the shape's own ink would show it, a
+            // fully lit cell taking the densest glyph's (as flat cells do the
+            // densest fill glyph's), so the tone is in the color, whichever
+            // glyph of the shape is drawn.
+            Pick::Edge(want) => {
+                let r = want * self.dense * 64 / (8 * 255 * ink_total(ink));
+                brighten_fixed(ink_mean(sub, ink), self.edge_gains[r.min(255) as usize])
+            }
+        }
+    }
+}
 
 /// A glyph's total coverage, its ink.
 pub(crate) const fn ink_total(cov: &[u8]) -> u32 {
@@ -737,16 +766,14 @@ const ASCII_GRAY: Ramp<u8> = Ramp::new(&GLYPHS, &FILL, true, SPREAD, (0, 0));
 pub(crate) const SPREAD: u64 = 10;
 pub(crate) const FLOOR: (usize, u64) = (25, 60);
 
-/// Fill compensation (`gain`): every fill glyph shows its cell as
-/// bright as the densest would, so glyphs of a tone differ only in shape;
-/// but none is brightened more than `c` (the lightest letter), as the
+/// `Compensation`'s `thin`: the ink of `c`, the lightest fill letter, as the
 /// darkest dots, fully brightened, glowed.
-const FILL_INK: (u32, u32) = {
+const FILL_THIN: u32 = {
     let mut i = 0;
     while FILL[i].0 != b'c' {
         i += 1;
     }
-    (ink_total(&FILL[FILL.len() - 1].1), ink_total(&FILL[i].1))
+    ink_total(&FILL[i].1)
 };
 
 /// How `ascii_glyph` chose a cell's glyph, which sets its color.

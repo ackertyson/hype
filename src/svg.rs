@@ -309,6 +309,7 @@ struct Cell {
     sub: [Pixel; 8],
     glyph: (u8, u8),
     cov: [u8; 8],
+    pick: render::Pick,
 }
 
 impl Cell {
@@ -330,8 +331,13 @@ impl Cells {
         let cells = (0..cols * img.rows())
             .map(|i| {
                 let sub = img.cell(i % cols, i / cols);
-                let (&(glyph, cov), _) = render::ascii_glyph(&sub, ramp, i);
-                (glyph.0 != b' ').then_some(Cell { sub, glyph, cov })
+                let (&(glyph, cov), pick) = render::ascii_glyph(&sub, ramp, i);
+                (glyph.0 != b' ').then_some(Cell {
+                    sub,
+                    glyph,
+                    cov,
+                    pick,
+                })
             })
             .collect();
         Cells { cols, cells }
@@ -400,8 +406,16 @@ pub fn ascii(
     out: &mut Vec<u8>,
 ) {
     flatten(img, style.backdrop);
-    let cells = if text.is_some() {
-        Cells::new(img, &FULL)
+    let (cols, rows) = (img.cols(), img.rows());
+    let mut marks = Vec::new();
+    if let Some(text) = text {
+        let cells = Cells::new(img, &FULL);
+        text.place(
+            cols,
+            rows,
+            |col, row| cells.get(col, row).is_some(),
+            |p| marks.extend(text_mark(style, &cells, p, text.is_vertical(), font)),
+        );
     } else {
         let (glyphs, fill) = ascii_glyphs(style.strong);
         let ramp = match (style.strong, style.color) {
@@ -414,23 +428,18 @@ pub fn ascii(
             // One weight, its tone in its color: as in the terminal.
             (true, _) => render::Ramp::new(&glyphs, &fill, true, render::SPREAD, render::FLOOR),
         };
-        Cells::new(img, &ramp)
-    };
-    let (cols, rows) = (img.cols(), img.rows());
-    let mut marks = Vec::new();
-    match text {
-        None => marks.extend(cells.lit().map(|(col, row, c)| {
-            // Not compensated, even with `--strong`: dimming a heavy glyph to
-            // its cell's average washed it out on paper.
-            let ink = render::ink_mean(&c.sub, &c.cov);
+        let thin = fill.iter().find(|(g, _)| g.0 == b'c').unwrap();
+        let comp = render::Compensation::new(&ramp, render::ink_total(&thin.1));
+        marks.extend(Cells::new(img, &ramp).lit().map(|(col, row, c)| {
+            // Only `--strong` is compensated: otherwise a light weight is
+            // part of the tone.
+            let ink = if style.strong {
+                comp.color(&c.sub, &c.cov, &c.pick)
+            } else {
+                render::ink_mean(&c.sub, &c.cov)
+            };
             style.mark(col, row, Shape::Glyph(c.glyph), ink, &c.sub, &c.cov)
-        })),
-        Some(text) => text.place(
-            cols,
-            rows,
-            |col, row| cells.get(col, row).is_some(),
-            |p| marks.extend(text_mark(style, &cells, p, text.is_vertical(), font)),
-        ),
+        }));
     }
     write(out, cols, rows, &marks, style, font);
 }
@@ -977,6 +986,34 @@ mod tests {
             .unwrap();
         assert!(render::ink_total(cov) * 10 >= dense * 9, "{s}");
         assert!(s.matches("<path id=").count() > 10, "{s}");
+    }
+
+    #[test]
+    fn strong_ascii_compensates_for_ink() {
+        // A flat area is one color, whichever glyphs are drawn, and darker
+        // on paper than the (lifted) image, as light glyphs let paper through.
+        let style = Style {
+            strong: true,
+            ..style(ColorMode::True, LIGHT, 0)
+        };
+        let mut out = Vec::new();
+        ascii(
+            &mut solid(&[(128, 128, 128); 20]),
+            style,
+            None,
+            None,
+            &mut out,
+        );
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.matches("<path id=").count() > 1, "{s}");
+        let fill = |u: &str| u.split("fill=\"#").nth(1).unwrap()[..6].to_string();
+        let colors: Vec<String> = uses(&s).iter().map(|u| fill(u)).collect();
+        assert!(colors.iter().all(|c| *c == colors[0]), "{s}");
+        // 128 is lifted to 161.
+        assert!(
+            u8::from_str_radix(&colors[0][..2], 16).unwrap() < 161,
+            "{s}"
+        );
     }
 
     #[test]
