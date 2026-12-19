@@ -668,7 +668,7 @@ impl<'a, L> Ramp<'a, L> {
 /// measures it, but unclipped (largest subpixel 255), so totals stay in
 /// proportion to real ink: clipped, g out-inked @. Real ink in a cell runs
 /// from 3% (.) to 26% (N). By total coverage, as `Ramp`'s spread requires.
-const FILL: [Glyph; 52] = [
+pub(crate) const FILL: [Glyph; 52] = [
     (b' ', [0, 0, 0, 0, 0, 0, 0, 0]),
     (b'.', [0, 0, 0, 0, 45, 33, 18, 14]),
     (b':', [0, 0, 62, 48, 41, 31, 18, 14]),
@@ -728,10 +728,14 @@ const FILL: [Glyph; 52] = [
 /// even enough for fill, so dark areas would be nearly all '=' and 'c'; as
 /// color carries their tone, they take the midtones' letters instead, down to
 /// the darkest, which fade out in dots.
-const ASCII: Ramp<u8> = Ramp::new(&GLYPHS, &FILL, true, 10, (25, 60));
+const ASCII: Ramp<u8> = Ramp::new(&GLYPHS, &FILL, true, SPREAD, FLOOR);
 
 /// Without color, coverage is the only tone, so it follows the whole curve.
-const ASCII_GRAY: Ramp<u8> = Ramp::new(&GLYPHS, &FILL, true, 10, (0, 0));
+const ASCII_GRAY: Ramp<u8> = Ramp::new(&GLYPHS, &FILL, true, SPREAD, (0, 0));
+
+/// `ASCII`'s spread and floor, which SVG's `--strong` shares.
+pub(crate) const SPREAD: u64 = 10;
+pub(crate) const FLOOR: (usize, u64) = (25, 60);
 
 /// Fill compensation (`gain`): every fill glyph shows its cell as
 /// bright as the densest would, so glyphs of a tone differ only in shape;

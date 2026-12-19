@@ -25,7 +25,8 @@ cargo run -- <image> [options]
 
 Performance, after any behavior or feature change that touches a render path:
 
-- Compare release builds with hyperfine (`-N`), before and after.
+- Compare release builds with hyperfine (`-N`), before and after. Its back-to-back runs keep the CPU warm: good for detecting small differences, but not what a user sees.
+- So also time them as typed commands run, with a pause (~0.2 s) before each, in shuffled order, alongside `/usr/bin/true` as the floor for launching any process. That is several times slower and noisier (`banana.png -w 100`: ~2 ms warm, ~10 ms paused, ~6 of it the floor). Report both, in milliseconds, at ordinary sizes (~100 columns) as well as large ones, and say plainly when a gain won't be noticed.
 - Then look for improvements, not just regressions: profile the whole run with samply on a symbol build (`CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=true`) and question the largest costs in hype's own code, long-standing ones included. Ask first whether the work is needed at all (terms that cancel, values computed per cell that could be computed once, a fix made in one mode but not another), and only then how to do it faster.
 - Keep a speedup only if it is measurable and output stays byte-identical, across modes, color modes and `--light`; revert what is within noise. A speedup that changes output is the user's call.
 - Stop when the profile is flat or the decoders dominate, and say so.

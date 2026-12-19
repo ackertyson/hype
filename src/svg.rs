@@ -32,7 +32,7 @@ mod pdf;
 /// A glyph, labeled (character, index into `WEIGHTS`), and its coverage.
 type Glyph = ((u8, u8), [u8; 8]);
 
-/// The ramp of all weights.
+/// The ramp of all weights, whose ink picks `--text`'s weights.
 const FULL: render::Ramp<(u8, u8)> = render::Ramp::new(&RAMP, &RAMP, false, 0, (0, 0));
 
 /// `render::letter_inks` for each weight, upright and italic: text in a
@@ -325,26 +325,12 @@ struct Cells {
 }
 
 impl Cells {
-    /// With `strong`, glyphs are picked from the heaviest weight's alone
-    /// (ascii `--strong`), so shape matching scores the strokes drawn.
-    fn new(img: &Image, strong: bool) -> Self {
+    fn new(img: &Image, ramp: &render::Ramp<(u8, u8)>) -> Self {
         let cols = img.cols();
-        let heavy: Vec<Glyph>;
-        let ramp = if strong {
-            let w = (WEIGHTS.len() - 1) as u8;
-            heavy = RAMP
-                .iter()
-                .filter(|((ch, wt), _)| *ch == b' ' || *wt == w)
-                .copied()
-                .collect();
-            render::Ramp::new(&heavy, &heavy, false, 0, (0, 0))
-        } else {
-            FULL
-        };
         let cells = (0..cols * img.rows())
             .map(|i| {
                 let sub = img.cell(i % cols, i / cols);
-                let (&(glyph, cov), _) = render::ascii_glyph(&sub, &ramp, i);
+                let (&(glyph, cov), _) = render::ascii_glyph(&sub, ramp, i);
                 (glyph.0 != b' ').then_some(Cell { sub, glyph, cov })
             })
             .collect();
@@ -385,6 +371,25 @@ fn flatten(img: &mut Image, backdrop: Backdrop) {
     }
 }
 
+/// Ascii mode's glyphs for edges and for fill, by total coverage: at every
+/// weight, or with `strong` the heaviest alone, so shape matching scores the
+/// strokes drawn. Fill takes the terminal's fill characters (`render::FILL`):
+/// by ink alone, flat areas were drawn in '_' '"' '^' ',', whose ink is all
+/// at one side of the cell.
+fn ascii_glyphs(strong: bool) -> (Vec<Glyph>, Vec<Glyph>) {
+    let drawn = |&((ch, w), _): &Glyph| ch == b' ' || !strong || w as usize == WEIGHTS.len() - 1;
+    let glyphs = RAMP.iter().copied().filter(drawn).collect();
+    let mut fill: Vec<Glyph> = RAMP
+        .iter()
+        .chain(&OTHER)
+        .copied()
+        .filter(drawn)
+        .filter(|((ch, _), _)| render::FILL.iter().any(|f| f.0 == *ch))
+        .collect();
+    fill.sort_by_key(|(_, cov)| render::ink_total(cov));
+    (glyphs, fill)
+}
+
 /// ASCII mode, or `--text` if given, as SVG, from the same layout as the
 /// terminal's (`Text::place`); full-width characters are drawn from `font`.
 pub fn ascii(
@@ -395,8 +400,22 @@ pub fn ascii(
     out: &mut Vec<u8>,
 ) {
     flatten(img, style.backdrop);
-    // --text keeps every weight here: ascii mode's ink picks its weights.
-    let cells = Cells::new(img, text.is_none() && style.strong);
+    let cells = if text.is_some() {
+        Cells::new(img, &FULL)
+    } else {
+        let (glyphs, fill) = ascii_glyphs(style.strong);
+        let ramp = match (style.strong, style.color) {
+            // Weight is part of the tone, so each tone takes its nearest
+            // glyph: a spread would mix weights within an area.
+            (false, _) => render::Ramp::new(&glyphs, &fill, false, 0, (0, 0)),
+            (true, ColorMode::Gray) => {
+                render::Ramp::new(&glyphs, &fill, false, render::SPREAD, (0, 0))
+            }
+            // One weight, its tone in its color: as in the terminal.
+            (true, _) => render::Ramp::new(&glyphs, &fill, true, render::SPREAD, render::FLOOR),
+        };
+        Cells::new(img, &ramp)
+    };
     let (cols, rows) = (img.cols(), img.rows());
     let mut marks = Vec::new();
     match text {
@@ -938,7 +957,7 @@ mod tests {
     #[test]
     fn strong_ascii_is_all_the_heaviest_weight() {
         // --strong: glyphs from the heaviest weight's ramp, still following
-        // tone by shape, from blank to its densest.
+        // tone by shape, from blank to the densest.
         let style = Style {
             strong: true,
             ..style(ColorMode::True, DARK, 0)
@@ -948,12 +967,36 @@ mod tests {
         let s = String::from_utf8(out).unwrap();
         let w = weights(&s);
         assert!(w.iter().all(|&w| w == WEIGHTS.len() as u32 - 1), "{s}");
-        let dense = Id(Shape::Glyph(RAMP.last().unwrap().0));
-        assert!(
-            uses(&s).last().unwrap().contains(&format!("#{dense}\"")),
-            "{s}"
-        );
+        // White takes any of the densest fill glyphs.
+        let (_, fill) = ascii_glyphs(true);
+        let dense = render::ink_total(&fill.last().unwrap().1);
+        let last = *uses(&s).last().unwrap();
+        let (_, cov) = fill
+            .iter()
+            .find(|(g, _)| last.contains(&format!("#{}\"", Id(Shape::Glyph(*g)))))
+            .unwrap();
+        assert!(render::ink_total(cov) * 10 >= dense * 9, "{s}");
         assert!(s.matches("<path id=").count() > 10, "{s}");
+    }
+
+    #[test]
+    fn flat_ascii_draws_only_fill_characters() {
+        for strong in [false, true] {
+            for color in [ColorMode::True, ColorMode::Gray] {
+                let style = Style {
+                    strong,
+                    ..style(color, LIGHT, 0)
+                };
+                let mut out = Vec::new();
+                ascii(&mut solid(&gray_ramp()), style, None, None, &mut out);
+                let s = String::from_utf8(out).unwrap();
+                for u in uses(&s) {
+                    let code = u["<use href=\"#g0-".len()..].split('"').next().unwrap();
+                    let ch: u8 = code.parse().unwrap();
+                    assert!(render::FILL.iter().any(|f| f.0 == ch), "{u}");
+                }
+            }
+        }
     }
 
     #[test]
