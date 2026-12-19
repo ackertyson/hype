@@ -457,6 +457,9 @@ pub fn render_ascii(img: &mut Image, color_mode: ColorMode, backdrop: Backdrop, 
     let mut sgr = flat_sgr(color_mode, backdrop);
     // Fill compensation per glyph, once (powf per cell cost ~2%), in 1/256.
     let gains = FILL.map(|(_, ink)| (gain(&ink, FILL_INK.0, FILL_INK.1) * 256.0).round() as u32);
+    // Edge compensation, for ink ratios in 1/64 steps up to 4, in 1/256.
+    let edge_gains: [u32; 256] =
+        std::array::from_fn(|i| ((i as f32 / 64.0).powf(1.0 / 2.2) * 256.0).round() as u32);
     let ramp = match color_mode {
         ColorMode::Gray => &ASCII_GRAY,
         _ => &ASCII,
@@ -466,11 +469,20 @@ pub fn render_ascii(img: &mut Image, color_mode: ColorMode, backdrop: Backdrop, 
     for row in 0..rows {
         for col in 0..img.cols() {
             let sub = img.cell(col, row);
-            let (&(ch, ink), tone) = ascii_glyph(&sub, ramp, row * img.cols() + col);
+            let (&(ch, ink), pick) = ascii_glyph(&sub, ramp, row * img.cols() + col);
             if color_mode != ColorMode::Gray && ch != b' ' {
-                let c = match tone {
-                    Some(t) => brighten_fixed(ink_mean(&sub, &FILL[t].1), gains[t]),
-                    None => ink_mean(&sub, &ink),
+                let c = match pick {
+                    Pick::Fill(t) => brighten_fixed(ink_mean(&sub, &FILL[t].1), gains[t]),
+                    // As bright as a glyph with the shape's own ink would
+                    // show it, a fully lit cell taking the densest glyph's
+                    // (as flat cells do the densest fill glyph's), so the
+                    // tone is in the color, whichever glyph of the shape is
+                    // drawn.
+                    Pick::Edge(want) => {
+                        let have = ink_total(&ink);
+                        let r = want * GLYPHS_DENSE * 64 / (8 * 255 * have);
+                        brighten_fixed(ink_mean(&sub, &ink), edge_gains[r.min(255) as usize])
+                    }
                 };
                 let k = sgr.key(c);
                 sgr.set(out, Some(k), DEFAULT);
@@ -484,6 +496,9 @@ pub fn render_ascii(img: &mut Image, color_mode: ColorMode, backdrop: Backdrop, 
 
 /// A glyph and its ink coverage over a cell's 2×4 subpixels.
 type Glyph = (u8, [u8; 8]);
+
+/// Total coverage of the densest of `GLYPHS` (they are sorted by it).
+const GLYPHS_DENSE: u32 = ink_total(&GLYPHS[GLYPHS.len() - 1].1);
 
 /// Total coverage of a glyph's 2×4 subpixels.
 const fn ink_total(cov: &[u8; 8]) -> u32 {
@@ -510,6 +525,15 @@ pub(crate) struct Ramp<'a, L> {
     /// luminance would not be; searching per cell made ascii mode ~25%
     /// slower.
     flat: [(u16, u16, u16); 256],
+    /// Where color carries tone (a `floor`), the floor's luminance: below
+    /// it a subpixel counts as background, and an edge cell's mean from it
+    /// up is matched on shape alone. Below, luminance is matched as
+    /// coverage, so faint antialiasing stays blank (amplified, it drew '`'
+    /// above every letter). Else 256: luminance is the coverage, as coverage
+    /// is the tone, and every split cell is an edge.
+    dark: u32,
+    /// Whether glyphs of an edge's shape may vary (with a `spread`).
+    vary: bool,
 }
 
 impl<'a, L> Ramp<'a, L> {
@@ -529,6 +553,7 @@ impl<'a, L> Ramp<'a, L> {
         spread: u64,
         floor: (usize, u64),
     ) -> Self {
+        assert!(spread == 0 || glyphs.len() <= MAX_VARY);
         let mut dense = 0;
         let mut i = 0;
         while i < fill.len() {
@@ -572,7 +597,13 @@ impl<'a, L> Ramp<'a, L> {
             }
             v += 1;
         }
-        Ramp { glyphs, fill, flat }
+        Ramp {
+            glyphs,
+            fill,
+            flat,
+            dark: if floor.1 > 0 { floor.0 as u32 } else { 256 },
+            vary: spread > 0,
+        }
     }
 }
 
@@ -663,46 +694,100 @@ const FILL_INK: (u32, u32) = {
     (ink_total(&FILL[FILL.len() - 1].1), ink_total(&FILL[i].1))
 };
 
-/// ASCII mode's glyph for a cell, from a density `ramp`; and if the cell is
-/// flat, the fill glyph (index) its color should be taken under: the
-/// nearest, whichever is picked, so neighbors of one tone share a color (per
-/// glyph, nearly every cell changed color, and output grew by two thirds).
-/// `at` (the cell's index) picks among fill glyphs of the same tone, by a
-/// hash, so output stays deterministic.
+/// How `ascii_glyph` chose a cell's glyph, which sets its color.
+pub(crate) enum Pick {
+    /// A flat cell: the fill glyph (index) its color is taken under, the
+    /// tone's nearest whichever is picked, so neighbors of one tone share a
+    /// color (per glyph, nearly every cell changed color, and output grew
+    /// by two thirds).
+    Fill(usize),
+    /// An edge: the total coverage the cell asked for.
+    Edge(u32),
+}
+
+/// ASCII mode's glyph for a cell, from a density `ramp`, and how it was
+/// chosen. `at` (the cell's index) picks among glyphs of the same tone or
+/// shape, by a hash, so output stays deterministic.
 pub(crate) fn ascii_glyph<'a, L>(
     sub: &[Pixel; 8],
     ramp: &Ramp<'a, L>,
     at: usize,
-) -> (&'a (L, [u8; 8]), Option<usize>) {
+) -> (&'a (L, [u8; 8]), Pick) {
     let lum = sub.map(|p| lum1000(p.rgb()));
-    // An edge is a cell the dark-background fit splits in two.
+    let mean = (lum.iter().sum::<u32>() + 4000) / 8000;
+    // An edge is a cell the dark-background fit splits in two, part of it
+    // background (below `dark`). A cell lit throughout is fill, its color
+    // blending its colors: no glyph shape shows a boundary between two lit
+    // colors in one color, and they drew as ',' '_' between letters.
     let mask = lit_mask(sub, 0);
-    if mask != 0 && mask != 0xff {
-        // Edges get the glyph whose shape best matches the cell.
-        let g = ramp
-            .glyphs
-            .iter()
-            .min_by_key(|(_, cov)| {
-                (0..8)
-                    .map(|i| (lum[i] as i32 / 1000 - cov[i] as i32).pow(2))
-                    .sum::<i32>()
-            })
+    let background = lum.iter().any(|&l| l < ramp.dark * 1000);
+    if mask != 0 && mask != 0xff && background {
+        // Edges get the glyph whose shape best matches the cell. On shape
+        // alone, its brightest subpixel taken as full coverage, where color
+        // carries the tone: matching luminance as coverage drew dim edges
+        // as thin glyphs (',' 'u') in a dim color, darkened twice over.
+        let max = *lum.iter().max().unwrap();
+        let target = lum.map(|l| match mean >= ramp.dark {
+            true => (l * 255 / max) as i32,
+            false => (l / 1000) as i32,
+        });
+        let err = |cov: &[u8; 8]| {
+            (0..8)
+                .map(|i| (target[i] - cov[i] as i32).pow(2))
+                .sum::<i32>()
+        };
+        let want = target.iter().sum::<i32>() as u32;
+        if !ramp.vary {
+            let best = ramp.glyphs.iter().min_by_key(|(_, cov)| err(cov)).unwrap();
+            return (best, Pick::Edge(want));
+        }
+        // Any glyph matching nearly as well may be drawn: at 2×4, u o a w x
+        // are all "top quarter empty", and a straight edge was otherwise one
+        // glyph repeated. "Nearly" is in proportion to the best's ink (a
+        // sixteenth), as a difference is seen relative to the ink there: by
+        // error alone, a blank and a faint '`' tied, and '`' spread over
+        // every faint edge; at an eighth, ascenders and '$' '@' broke up the
+        // tops of letters.
+        let mut errs = [0; MAX_VARY];
+        let mut best = 0;
+        for (i, (_, cov)) in ramp.glyphs.iter().enumerate() {
+            errs[i] = err(cov);
+            if errs[i] < errs[best] {
+                best = i;
+            }
+        }
+        let ink = ink_total(&ramp.glyphs[best].1) as i32;
+        let limit = errs[best] + ink * ink / 256;
+        let near = &errs[..ramp.glyphs.len()];
+        let n = near.iter().filter(|&&e| e <= limit).count() as u32;
+        let k = (hash(at) % n) as usize;
+        let i = (0..near.len())
+            .filter(|&i| near[i] <= limit)
+            .nth(k)
             .unwrap();
-        (g, None)
+        (&ramp.glyphs[i], Pick::Edge(want))
     } else {
         // Flat areas use the density ramp on the cell's mean luminance.
-        let mean = (lum.iter().sum::<u32>() + 4000) / 8000;
         let (start, len, tone) = ramp.flat[mean as usize];
-        // An integer hash (lowbias32), so neighbors' picks look unrelated.
-        let mut h = at as u32;
-        h ^= h >> 16;
-        h = h.wrapping_mul(0x7feb352d);
-        h ^= h >> 15;
-        h = h.wrapping_mul(0x846ca68b);
-        h ^= h >> 16;
-        let g = &ramp.fill[start as usize + (h % len as u32) as usize];
-        (g, Some(tone as usize))
+        let g = &ramp.fill[start as usize + (hash(at) % len as u32) as usize];
+        (g, Pick::Fill(tone as usize))
     }
+}
+
+/// The most glyphs a ramp that varies its edges may have: their errors are
+/// kept on the stack (scoring each glyph several times cost ~2%).
+const MAX_VARY: usize = 128;
+
+/// An integer hash (lowbias32) of a cell's index, so neighbors' picks look
+/// unrelated.
+fn hash(at: usize) -> u32 {
+    let mut h = at as u32;
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7feb352d);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846ca68b);
+    h ^= h >> 16;
+    h
 }
 
 /// The cell's color under a glyph's ink, weighting subpixels by coverage:

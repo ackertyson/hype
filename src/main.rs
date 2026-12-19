@@ -679,26 +679,26 @@ $hOutput contract$0 $d(for scripts and agents)$0
   - Deterministic for the same image when -w and -c are given.
   - Transparency shows the terminal background unless -b is given; it is
     assumed dark, or light with --light. Braille and ascii leave areas
-    near it blank (-t measures faintness from it).
+    near it blank.
   - --text: whitespace collapsed, punctuation made ASCII, repeated as
     needed. Full-width CJK is kept, two columns each; other non-ASCII is
-    dropped. Gutenberg _italics_ lose the underscores. Direction is never
-    guessed from the text.
-$s    In --svg, CJK needs --lang (noto-<lang>.bin in $HYPE_DATA, else
-$s    share/hype beside the executable's directory, else the source's
-$s    build/data); characters the font lacks are dropped. Without --lang,
-$s    all CJK is dropped, with a warning. Italics are drawn italic.
-$s    Language is never guessed either.
+    dropped. Gutenberg _italics_ lose the underscores.
+$s    With --svg or --pdf, _italics_ are drawn in an italic font, and CJK
+$s    needs --lang (noto-<lang>.bin in $HYPE_DATA, else share/hype beside
+$s    the executable's directory, else the source's build/data);
+$s    characters the font lacks are dropped. Without --lang, all CJK is
+$s    dropped, with a warning.
 $s  - --svg: stdout is instead one SVG document, then a newline. 1x2-unit
 $s    cells, full color unless -c is given. Glyphs: Recursive (c) The
 $s    Recursive Project Authors; --lang: Noto Sans CJK (c) Adobe; SIL OFL.
 $s  - --pdf: stdout is instead one PDF page (binary), then a newline; 7.5pt
 $s    per cell unit, or the --print-width/--print-height page size. -w/-H
-$s    still set the cells.
+$s    set the number of cells, not the page size.
 $s  - --mask TEXT: printable ASCII and newlines, no blank lines; scaled to
 $s    fit and centered.
   - Errors: one line \"hype: <message>\" on stderr, exit status 1, also for
-    options with no effect (e.g. -t outside braille). A closed pipe is not.
+    options with no effect (e.g. -t outside braille). If the
+    reader closes the pipe early, hype stops without an error.
   - Warnings: one line \"hype: warning: <message>\" on stderr; output is
     written as usual, exit status 0.
 
