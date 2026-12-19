@@ -99,8 +99,6 @@ LANGS = {
     "zh": Lang("Noto Sans SC", "a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da", [100, 300, 400, 600, 900]),
 }
 
-SAMPLES = 32  # per subpixel side, as build/glyphs.py
-
 # The test fixture: a stroke, kana, a dense kanji, punctuation and brackets
 # with vertical alternates, the vertical forms `--vertical` maps ellipses
 # and dashes to, and the characters hype's tests draw.
@@ -193,40 +191,6 @@ def load_font(lang):
     return TTFont(path)
 
 
-def coverage16(edges, box):
-    """Fraction of each of the box's 4x4 subpixels inside the outline
-    (nonzero rule): build/glyphs.py's sampler, four columns wide."""
-    x0, y0, w, h = box
-    rows = cols = 4 * SAMPLES
-    dy, dx = h / rows, w / cols
-    by_row = [[] for _ in range(rows)]
-    for (ax, ay), (bx, by) in edges:
-        if ay == by:
-            continue
-        lo, hi = min(ay, by), max(ay, by)
-        r0 = max(0, int((lo - y0) / dy - 0.5) - 1)
-        r1 = min(rows - 1, int((hi - y0) / dy - 0.5) + 1)
-        for r in range(r0, r1 + 1):
-            by_row[r].append((ax, ay, bx, by))
-    inside = [0] * 16
-    for r in range(rows):
-        y = y0 + (r + 0.5) * dy
-        xs = sorted(
-            (ax + (y - ay) * (bx - ax) / (by - ay), 1 if by > ay else -1)
-            for ax, ay, bx, by in by_row[r]
-            if (ay <= y < by) or (by <= y < ay)
-        )
-        wind, k = 0, 0
-        for c in range(cols):
-            x = x0 + (c + 0.5) * dx
-            while k < len(xs) and xs[k][0] < x:
-                wind += xs[k][1]
-                k += 1
-            if wind:
-                inside[(r // SAMPLES) * 4 + c // SAMPLES] += 1
-    return [n / (SAMPLES * SAMPLES) for n in inside]
-
-
 def selftest():
     def rect(x0, y0, x1, y1):
         pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
@@ -234,8 +198,8 @@ def selftest():
 
     box = (53, 53, 894, 894)
     x, y, w, h = box
-    assert coverage16(rect(x, y, x + w, y + h), box) == [1.0] * 16, "full box"
-    assert coverage16(rect(x, y, x + w / 4, y + h), box) == [1.0, 0, 0, 0] * 4, "left column"
+    assert G.coverage(rect(x, y, x + w, y + h), box, across=4) == [1.0] * 16, "full box"
+    assert G.coverage(rect(x, y, x + w / 4, y + h), box, across=4) == [1.0, 0, 0, 0] * 4, "left column"
 
 
 def varint(v):
@@ -291,7 +255,7 @@ def measure(vf, weight, glyph_names, geom):
             continue
         if G.decode_path(svg.d) != svg.points:
             sys.exit(f"path encoding does not round-trip for {label}")
-        cov = coverage16(flat.edges, geom.box)
+        cov = G.coverage(flat.edges, geom.box, across=4)
         if sum(cov) == 0:
             continue
         out[key] = (encode(svg.cmds), [round(v * 255) for v in cov], svg.d)

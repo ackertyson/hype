@@ -11,6 +11,7 @@
 //! it can't use is an error that says to regenerate it.
 
 use crate::Lang;
+use crate::render::ink_total;
 use std::ffi::{c_int, c_void};
 use std::fs::File;
 use std::io::{self, Write};
@@ -28,7 +29,8 @@ pub struct Font {
     /// The tables and outlines, after the header.
     body: &'static [u8],
     count: usize,
-    weights: Vec<u16>,
+    /// How many weights each index has.
+    weights: usize,
     transform: &'static str,
 }
 
@@ -51,18 +53,12 @@ impl Font {
         };
         // A file this hype can't use (e.g. from before a layout change) is
         // replaced by regenerating it, never read for compatibility.
-        Self::load(&path).map_err(|e| {
-            let e = match e {
-                Error::Io(e) => e.to_string(),
-                Error::Data(e) => e,
-            };
-            format!("{}: {e}; regenerate it {help}", path.display())
-        })
+        Self::load(&path).map_err(|e| format!("{}: {e}; regenerate it {help}", path.display()))
     }
 
-    fn load(path: &Path) -> Result<Self, Error> {
-        let file = File::open(path).map_err(Error::Io)?;
-        Self::parse(map(&file).map_err(Error::Io)?).map_err(Error::Data)
+    fn load(path: &Path) -> Result<Self, String> {
+        let file = File::open(path).and_then(|f| map(&f));
+        Self::parse(file.map_err(|e| e.to_string())?)
     }
 
     /// The glyph data in `file`'s contents: the header, checked against the
@@ -84,12 +80,7 @@ impl Font {
             .and_then(|v| v.parse().ok())
             .ok_or_else(|| missing("count"))?;
         let weights = field("weights")
-            .and_then(|v| {
-                v.split(' ')
-                    .map(|w| w.parse().ok())
-                    .collect::<Option<Vec<u16>>>()
-            })
-            .filter(|w| !w.is_empty())
+            .map(|v| v.split(' ').count())
             .ok_or_else(|| missing("weights"))?;
         let font = Font {
             body: &file[end + 1..],
@@ -118,11 +109,11 @@ impl Font {
     }
 
     fn offsets(&self) -> usize {
-        self.coverages() + self.count * self.weights.len() * 16
+        self.coverages() + self.count * self.weights * 16
     }
 
     fn outlines(&self) -> usize {
-        self.offsets() + (self.count * self.weights.len() + 1) * 4
+        self.offsets() + (self.count * self.weights + 1) * 4
     }
 
     fn u32_at(&self, at: usize) -> u32 {
@@ -132,16 +123,9 @@ impl Font {
     /// The index of `key` (a code point, `VERTICAL` flagged for an
     /// alternate): keys ascend, so a binary search.
     fn find(&self, key: u32) -> Option<usize> {
-        let (mut lo, mut hi) = (0, self.count);
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            match self.u32_at(mid * 4).cmp(&key) {
-                std::cmp::Ordering::Less => lo = mid + 1,
-                std::cmp::Ordering::Greater => hi = mid,
-                std::cmp::Ordering::Equal => return Some(mid),
-            }
-        }
-        None
+        let (keys, _) = self.body[..self.coverages()].as_chunks();
+        keys.binary_search_by_key(&key, |&k| u32::from_le_bytes(k))
+            .ok()
     }
 
     /// The index of `c`'s glyphs, if the font has it: in vertical text its
@@ -166,7 +150,7 @@ impl Font {
     /// The number of weights; a glyph's weight index is below it, ink
     /// rising with it.
     pub fn weight_count(&self) -> usize {
-        self.weights.len()
+        self.weights
     }
 
     /// Maps path data onto a 2×2-unit full-width cell, as an SVG transform.
@@ -177,18 +161,18 @@ impl Font {
     /// Ink coverage (0–255) of character `index` at weight `w`, over a
     /// full-width cell's 4×4 subpixels, row by row.
     pub fn coverage(&self, index: usize, w: usize) -> &[u8; 16] {
-        let at = self.coverages() + (index * self.weights.len() + w) * 16;
+        let at = self.coverages() + (index * self.weights + w) * 16;
         self.body[at..at + 16].try_into().unwrap()
     }
 
     /// Total ink of character `index` at weight `w`.
     pub fn ink(&self, index: usize, w: usize) -> u32 {
-        self.coverage(index, w).iter().map(|&v| v as u32).sum()
+        ink_total(self.coverage(index, w))
     }
 
     /// The weight of character `index` whose total ink is closest to `ink`.
     pub fn weight_for(&self, index: usize, ink: u32) -> usize {
-        (0..self.weights.len())
+        (0..self.weights)
             .min_by_key(|&w| self.ink(index, w).abs_diff(ink))
             .unwrap()
     }
@@ -198,7 +182,7 @@ impl Font {
     /// the command changes (always for m and z), and a space before a
     /// number only after another number, unless it is negative.
     pub fn write_path(&self, index: usize, w: usize, out: &mut Vec<u8>) {
-        let g = index * self.weights.len() + w;
+        let g = index * self.weights + w;
         let at = self.offsets() + g * 4;
         let (start, end) = (self.u32_at(at) as usize, self.u32_at(at + 4) as usize);
         let outlines = self.outlines();
@@ -235,12 +219,6 @@ impl Font {
             last = cmd;
         }
     }
-}
-
-/// Why a data file could not be read.
-enum Error {
-    Io(io::Error),
-    Data(String),
 }
 
 /// Where the data files may be, in order: `$HYPE_DATA` alone, if set; else

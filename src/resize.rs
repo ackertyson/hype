@@ -54,21 +54,19 @@ impl Resampler {
         self.y += 1;
 
         for (bin, chunk) in self.bins.iter_mut().zip(row.chunks(self.kx * CH)) {
+            // Summed apart from `bin`, and opaque rows scaled by their alpha
+            // only at the end, so the compiler can vectorize it.
+            let opaque = matches!(CH, 1 | 3);
+            let (mut r, mut g, mut b, mut a) = (0, 0, 0, 0);
             for p in chunk.as_chunks::<CH>().0 {
-                let (r, g, b) = if CH < 3 {
-                    (p[0], p[0], p[0])
-                } else {
-                    (p[0], p[1], p[2])
-                };
-                let a = if matches!(CH, 2 | 4) {
-                    p[CH - 1] as u32
-                } else {
-                    255
-                };
-                bin[0] += r as u32 * a;
-                bin[1] += g as u32 * a;
-                bin[2] += b as u32 * a;
-                bin[3] += a;
+                let alpha = if opaque { 1 } else { p[CH - 1] as u32 };
+                let [pr, pg, pb] = if CH < 3 { [0; 3] } else { [0, 1, 2] }.map(|c| p[c] as u32);
+                (r, g, b) = (r + pr * alpha, g + pg * alpha, b + pb * alpha);
+                a += alpha;
+            }
+            let scale = if opaque { 255 } else { 1 };
+            for (bin, sum) in bin.iter_mut().zip([r, g, b, a]) {
+                *bin += sum * scale;
             }
         }
         self.band += 1;
@@ -97,7 +95,7 @@ impl Resampler {
             ];
         }
         self.lanczos.push_input_row();
-        self.bins.iter_mut().for_each(|b| *b = [0; 4]);
+        self.bins.fill([0; 4]);
         self.band = 0;
     }
 
@@ -251,15 +249,26 @@ impl Lanczos {
         while self.next < self.out_h && self.v.start[self.next] + self.v.len[self.next] == y + 1 {
             let j = self.next;
             self.next += 1;
-            // Summed in input-row order, as a running accumulation would be.
-            self.sum.iter_mut().for_each(|s| *s = [0.0; 4]);
-            for off in 0..self.v.len[j] {
-                let k = self.v.w[j * vtaps + off];
+            self.sum.fill([0.0; 4]);
+            let row = |off: usize| {
                 let slot = (self.v.start[j] + off) % self.slots;
-                let src = &self.ring[slot * self.out_w..(slot + 1) * self.out_w];
-                for (d, s) in self.sum.iter_mut().zip(src) {
-                    for c in 0..4 {
-                        d[c] += s[c] * k;
+                &self.ring[slot * self.out_w..][..self.out_w]
+            };
+            // Two input rows a pass, as `sum` is loaded and stored each time.
+            let ws = &self.v.w[j * vtaps..][..self.v.len[j]];
+            for (i, ks) in ws.chunks(2).enumerate() {
+                let a = row(2 * i);
+                if let &[ka, kb] = ks {
+                    for ((d, a), b) in self.sum.iter_mut().zip(a).zip(row(2 * i + 1)) {
+                        for c in 0..4 {
+                            d[c] = d[c] + a[c] * ka + b[c] * kb;
+                        }
+                    }
+                } else {
+                    for (d, a) in self.sum.iter_mut().zip(a) {
+                        for c in 0..4 {
+                            d[c] += a[c] * ks[0];
+                        }
                     }
                 }
             }
@@ -277,7 +286,8 @@ impl Lanczos {
 
 /// Un-premultiply and quantize an output sample.
 fn quantize(p: &[f32; 4]) -> Pixel {
-    let a = p[3].clamp(0.0, 255.0);
+    // Casts to u8 saturate, so only alpha, which divides, is limited here.
+    let a = p[3].min(255.0);
     if a < 0.5 {
         return Pixel {
             r: 0,
@@ -287,7 +297,7 @@ fn quantize(p: &[f32; 4]) -> Pixel {
         };
     }
     let inv = 255.0 / a;
-    let q = |v: f32| (v * inv).clamp(0.0, 255.0).round() as u8;
+    let q = |v: f32| (v * inv).round() as u8;
     Pixel {
         r: q(p[0]),
         g: q(p[1]),

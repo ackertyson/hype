@@ -145,7 +145,7 @@ impl Placed {
     }
 }
 
-/// A text ready to draw, and its direction.
+/// A text ready to draw (never empty), and its direction.
 pub struct Text {
     chars: Vec<Entry>,
     vertical: bool,
@@ -262,9 +262,6 @@ impl Text {
         lit: impl Fn(usize, usize) -> bool,
         mut put: impl FnMut(Placed),
     ) {
-        if self.chars.is_empty() {
-            return;
-        }
         let mut text = Cursor {
             chars: &self.chars,
             at: 0,

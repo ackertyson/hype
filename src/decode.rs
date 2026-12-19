@@ -293,7 +293,6 @@ fn bmp(data: &[u8], sink: &mut Sink) -> Result<(), String> {
         let v = (px & mask) >> mask.trailing_zeros();
         ((v * 255 + ((1 << bits) - 1) / 2) / ((1 << bits) - 1)) as u8
     };
-    let alpha_mask = masks[3];
 
     let stride = (w * bpp as usize).div_ceil(32) * 4;
     if !matches!(bpp, 1 | 4 | 8 | 16 | 24 | 32) {
@@ -328,12 +327,7 @@ fn bmp(data: &[u8], sink: &mut Sink) -> Result<(), String> {
                         let b = &row[x * 4..x * 4 + 4];
                         u32::from_le_bytes([b[0], b[1], b[2], b[3]])
                     };
-                    [
-                        channel(px, masks[0]),
-                        channel(px, masks[1]),
-                        channel(px, masks[2]),
-                        channel(px, alpha_mask),
-                    ]
+                    masks.map(|mask| channel(px, mask))
                 }
             };
             out.extend_from_slice(&rgba);

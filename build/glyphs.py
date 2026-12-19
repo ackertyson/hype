@@ -238,10 +238,11 @@ def decode_path(d):
     return out
 
 
-def coverage(edges, box):
-    """Fraction of each 2x4 subpixel of `box` inside the outline (nonzero rule)."""
+def coverage(edges, box, across=2):
+    """Fraction of each subpixel of `box`, `across` by 4, inside the outline
+    (nonzero rule)."""
     x0, y0, w, h = box
-    rows, cols = 4 * SAMPLES, 2 * SAMPLES
+    rows, cols = 4 * SAMPLES, across * SAMPLES
     dy, dx = h / rows, w / cols
     # Bucket edges by the sample rows they cross.
     by_row = [[] for _ in range(rows)]
@@ -253,7 +254,7 @@ def coverage(edges, box):
         r1 = min(rows - 1, int((hi - y0) / dy - 0.5) + 1)
         for r in range(r0, r1 + 1):
             by_row[r].append((ax, ay, bx, by))
-    inside = [0] * 8
+    inside = [0] * (across * 4)
     for r in range(rows):
         y = y0 + (r + 0.5) * dy
         xs = []
@@ -270,7 +271,7 @@ def coverage(edges, box):
                 wind += xs[k][1]
                 k += 1
             if wind:
-                inside[(r // SAMPLES) * 2 + c // SAMPLES] += 1
+                inside[(r // SAMPLES) * across + c // SAMPLES] += 1
     return [n / (SAMPLES * SAMPLES) for n in inside]
 
 
@@ -337,7 +338,7 @@ def measure(vf, weight, italic=False):
 def current_table():
     """The GLYPHS table in src/render.rs: [(char, [8 coverages])], in order."""
     src = (ROOT / "src" / "render.rs").read_text()
-    body = re.search(r"const GLYPHS: \[\(u8, \[u8; 8\]\); \d+\] = \[(.*?)\n\];", src, re.S)
+    body = re.search(r"const GLYPHS: \[Glyph; \d+\] = \[(.*?)\n\];", src, re.S)
     rows = re.findall(r"\(b'(\\?.)', \[([\d, ]+)\]\)", body.group(1))
     return [(c[-1], [int(v) for v in vals.split(",")]) for c, vals in rows]
 

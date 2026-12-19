@@ -1,4 +1,4 @@
-use crate::color::{Pixel, Rgb, alpha_blend, ansi256_rgb, color_dist, lum1000, nearest_ansi256};
+use crate::color::{Pixel, Rgb, alpha_blend, ansi256_rgb, lum1000, nearest_ansi256};
 use crate::image::Image;
 use crate::text::{Placed, Text, vertical_form};
 
@@ -46,10 +46,10 @@ struct Sgr {
 }
 
 impl Sgr {
-    fn new(mode: ColorMode) -> Self {
+    fn new(mode: ColorMode, invert: bool) -> Self {
         Sgr {
             mode,
-            invert: false,
+            invert,
             fg: DEFAULT,
             bg: DEFAULT,
         }
@@ -173,36 +173,83 @@ const SHAPES: [(u8, char, char); 7] = [
     (0xa5, '▚', '▞'),
 ];
 
-/// Mean color of the subpixels in `mask` (which must be non-empty).
-pub(crate) fn mean(sub: &[Pixel; 8], mask: u8) -> Rgb {
-    let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
-    for (i, p) in sub.iter().enumerate() {
-        if mask >> i & 1 == 1 {
-            (r, g, b, n) = (r + p.r as u32, g + p.g as u32, b + p.b as u32, n + 1);
+/// The sum of some subpixels' colors, and their number.
+#[derive(Clone, Copy, Default)]
+struct Sum {
+    r: u32,
+    g: u32,
+    b: u32,
+    n: u32,
+}
+
+impl Sum {
+    /// Over the subpixels in `mask`.
+    fn of(sub: &[Pixel; 8], mask: u8) -> Sum {
+        let (mut r, mut g, mut b) = (0, 0, 0);
+        for (i, p) in sub.iter().enumerate() {
+            let on = (mask >> i & 1) as u32;
+            (r, g, b) = (
+                r + on * p.r as u32,
+                g + on * p.g as u32,
+                b + on * p.b as u32,
+            );
+        }
+        let n = mask.count_ones();
+        Sum { r, g, b, n }
+    }
+
+    fn plus(self, s: &Sum) -> Sum {
+        Sum {
+            r: self.r + s.r,
+            g: self.g + s.g,
+            b: self.b + s.b,
+            n: self.n + s.n,
         }
     }
-    let q = |v: u32| ((v + n / 2) / n) as u8;
-    Rgb {
-        r: q(r),
-        g: q(g),
-        b: q(b),
+
+    /// The mean color; there must be some subpixels.
+    fn mean(self) -> Rgb {
+        let q = |v: u32| ((v + self.n / 2) / self.n) as u8;
+        Rgb {
+            r: q(self.r),
+            g: q(self.g),
+            b: q(self.b),
+        }
     }
+
+    /// The total `color_dist` of the subpixels to `c`, less that to black:
+    /// expanding the squares, Σ(p - c)² - Σp² is n·c² - 2c·Σp, so the
+    /// subpixels themselves aren't needed.
+    fn dist(self, c: Rgb) -> i32 {
+        let ch = |c: u8, sum: u32| c as i32 * (self.n as i32 * c as i32 - 2 * sum as i32);
+        2 * ch(c.r, self.r) + 4 * ch(c.g, self.g) + 3 * ch(c.b, self.b)
+    }
+}
+
+/// Mean color of the subpixels in `mask` (which must be non-empty).
+pub(crate) fn mean(sub: &[Pixel; 8], mask: u8) -> Rgb {
+    Sum::of(sub, mask).mean()
 }
 
 /// Best two-color shape for a fully opaque cell: each side gets its mean
 /// color as the terminal will actually show it (`shown`), and the shape with
 /// the least perceptual error over the subpixels wins.
 fn fit(sub: &[Pixel; 8], shown: impl Fn(Rgb) -> Rgb) -> (char, char, Rgb, Rgb) {
+    // Every shape is a union of the cell's quadrants.
+    let quadrants = [0x05, 0x0a, 0x50, 0xa0].map(|q| (q, Sum::of(sub, q)));
+    let union = |mask: u8| {
+        quadrants
+            .iter()
+            .filter(|(q, _)| mask & q != 0)
+            .fold(Sum::default(), |s, (_, q)| s.plus(q))
+    };
     SHAPES
         .iter()
         .map(|&(mask, g1, g0)| {
-            let (a, b) = (shown(mean(sub, mask)), shown(mean(sub, !mask)));
-            let err: u32 = sub
-                .iter()
-                .enumerate()
-                .map(|(i, p)| color_dist(p.rgb(), if mask >> i & 1 == 1 { a } else { b }))
-                .sum();
-            (err, g1, g0, a, b)
+            let (on, off) = (union(mask), union(!mask));
+            let (a, b) = (shown(on.mean()), shown(off.mean()));
+            // Less the cell's distance to black, the same for every shape.
+            (on.dist(a) + off.dist(b), g1, g0, a, b)
         })
         .min_by_key(|t| t.0)
         .map(|(_, g1, g0, a, b)| (g1, g0, a, b))
@@ -245,7 +292,7 @@ pub fn render_block(img: &mut Image, color_mode: ColorMode, backdrop: Backdrop, 
         };
     }
 
-    let mut sgr = Sgr::new(color_mode);
+    let mut sgr = Sgr::new(color_mode, false);
     let rows = img.rows();
     for row in 0..rows {
         for col in 0..img.cols() {
@@ -301,14 +348,6 @@ pub(crate) fn flatten(img: &mut Image, backdrop: Backdrop) {
     }
 }
 
-/// The SGR state for a mode drawn over the `flatten`ed image.
-fn flat_sgr(color_mode: ColorMode, backdrop: Backdrop) -> Sgr {
-    Sgr {
-        invert: backdrop.light,
-        ..Sgr::new(color_mode)
-    }
-}
-
 /// Which subpixels to draw in a cell's single foreground color, leaving the
 /// rest to the background (black, after `flatten`). Starting from those
 /// brighter than `limit`, a subpixel stays lit only if the lit subpixels'
@@ -320,13 +359,25 @@ pub(crate) fn lit_mask(sub: &[Pixel; 8], limit: u32) -> u8 {
         if mask == 0 {
             break;
         }
-        let c = mean(sub, mask);
-        mask = (0..8).fold(0u8, |m, i| {
-            let p = sub[i].rgb();
-            m | ((color_dist(p, c) < color_dist(p, Rgb::BLACK)) as u8) << i
-        }) & bright;
+        let closer = closer_than_black(sub, mean(sub, mask)) & bright;
+        if closer == mask {
+            break;
+        }
+        mask = closer;
     }
     mask
+}
+
+/// The subpixels nearer to `c` than to black. Expanding `color_dist`'s
+/// squares, p² cancels: (p - c)² < p² where c² < 2p·c.
+fn closer_than_black(sub: &[Pixel; 8], c: Rgb) -> u8 {
+    let (r, g, b) = (2 * c.r as u32, 4 * c.g as u32, 3 * c.b as u32);
+    let square = r * c.r as u32 + g * c.g as u32 + b * c.b as u32;
+    (0..8).fold(0u8, |m, i| {
+        let p = &sub[i];
+        let dot = r * p.r as u32 + g * p.g as u32 + b * p.b as u32;
+        m | ((2 * dot > square) as u8) << i
+    })
 }
 
 /// Render an image as braille characters.
@@ -338,7 +389,7 @@ pub fn render_braille(
     out: &mut Vec<u8>,
 ) {
     flatten(img, backdrop);
-    let mut sgr = flat_sgr(color_mode, backdrop);
+    let mut sgr = Sgr::new(color_mode, backdrop.light);
     let limit = threshold as u32 * 1000;
 
     // Braille dot bit for each subpixel index y * 2 + x:
@@ -375,10 +426,13 @@ pub fn render_braille(
     }
 }
 
+/// A glyph and its ink coverage over a cell's 2×4 subpixels.
+type Glyph = (u8, [u8; 8]);
+
 /// ASCII density ramp: each glyph's ink coverage (0–255) over a cell's 2×4
 /// subpixels, measured from Menlo, SF Mono and Monaco and averaged, then
 /// scaled so the densest glyph reads as full brightness; by total coverage.
-const GLYPHS: [(u8, [u8; 8]); 69] = [
+const GLYPHS: [Glyph; 69] = [
     (b' ', [0, 0, 0, 0, 0, 0, 0, 0]),
     (b'`', [98, 22, 5, 36, 0, 0, 0, 0]),
     (b'.', [0, 0, 0, 0, 98, 72, 53, 47]),
@@ -454,7 +508,7 @@ const GLYPHS: [(u8, [u8; 8]); 69] = [
 /// at edges the glyph whose shape best matches the cell's subpixel brightness.
 pub fn render_ascii(img: &mut Image, color_mode: ColorMode, backdrop: Backdrop, out: &mut Vec<u8>) {
     flatten(img, backdrop);
-    let mut sgr = flat_sgr(color_mode, backdrop);
+    let mut sgr = Sgr::new(color_mode, backdrop.light);
     // Fill compensation per glyph, once (powf per cell cost ~2%), in 1/256.
     let gains = FILL.map(|(_, ink)| (gain(&ink, FILL_INK.0, FILL_INK.1) * 256.0).round() as u32);
     // Edge compensation, for ink ratios in 1/64 steps up to 4, in 1/256.
@@ -494,16 +548,13 @@ pub fn render_ascii(img: &mut Image, color_mode: ColorMode, backdrop: Backdrop, 
     }
 }
 
-/// A glyph and its ink coverage over a cell's 2×4 subpixels.
-type Glyph = (u8, [u8; 8]);
-
 /// Total coverage of the densest of `GLYPHS` (they are sorted by it).
 const GLYPHS_DENSE: u32 = ink_total(&GLYPHS[GLYPHS.len() - 1].1);
 
-/// Total coverage of a glyph's 2×4 subpixels.
-const fn ink_total(cov: &[u8; 8]) -> u32 {
-    let (mut s, mut j) = (0, 0);
-    while j < 8 {
+/// A glyph's total coverage, its ink.
+pub(crate) const fn ink_total(cov: &[u8]) -> u32 {
+    let (mut s, mut j, n) = (0, 0, cov.len());
+    while j < n {
         s += cov[j] as u32;
         j += 1;
     }
@@ -515,7 +566,7 @@ const fn ink_total(cov: &[u8; 8]) -> u32 {
 /// weight). Edges are shape-matched against all of `glyphs`; flat areas
 /// ("fill") take one of `fill`, which must include a blank.
 pub(crate) struct Ramp<'a, L> {
-    pub glyphs: &'a [(L, [u8; 8])],
+    glyphs: &'a [(L, [u8; 8])],
     fill: &'a [(L, [u8; 8])],
     /// For each mean luminance (0–255), the run of `fill` glyphs (start,
     /// length) a flat cell picks from: those within the spread of the tone
@@ -682,7 +733,7 @@ const ASCII: Ramp<u8> = Ramp::new(&GLYPHS, &FILL, true, 10, (25, 60));
 /// Without color, coverage is the only tone, so it follows the whole curve.
 const ASCII_GRAY: Ramp<u8> = Ramp::new(&GLYPHS, &FILL, true, 10, (0, 0));
 
-/// Fill compensation (`compensate`): every fill glyph shows its cell as
+/// Fill compensation (`gain`): every fill glyph shows its cell as
 /// bright as the densest would, so glyphs of a tone differ only in shape;
 /// but none is brightened more than `c` (the lightest letter), as the
 /// darkest dots, fully brightened, glowed.
@@ -719,9 +770,8 @@ pub(crate) fn ascii_glyph<'a, L>(
     // background (below `dark`). A cell lit throughout is fill, its color
     // blending its colors: no glyph shape shows a boundary between two lit
     // colors in one color, and they drew as ',' '_' between letters.
-    let mask = lit_mask(sub, 0);
     let background = lum.iter().any(|&l| l < ramp.dark * 1000);
-    if mask != 0 && mask != 0xff && background {
+    if background && !matches!(lit_mask(sub, 0), 0 | 0xff) {
         // Edges get the glyph whose shape best matches the cell. On shape
         // alone, its brightest subpixel taken as full coverage, where color
         // carries the tone: matching luminance as coverage drew dim edges
@@ -794,7 +844,7 @@ fn hash(at: usize) -> u32 {
 /// a cell's 2×4 subpixels, or a full-width cell's 4×4. The glyph must have
 /// some ink.
 pub(crate) fn ink_mean(sub: &[Pixel], ink: &[u8]) -> Rgb {
-    let w: u32 = ink.iter().map(|&c| c as u32).sum();
+    let w = ink_total(ink);
     let avg = |f: fn(&Pixel) -> u8| {
         let s: u32 = sub
             .iter()
@@ -822,16 +872,9 @@ pub(crate) fn wide_cell(a: &[Pixel; 8], b: &[Pixel; 8]) -> [Pixel; 16] {
     })
 }
 
-/// Mean color of all of `sub`'s subpixels.
+/// Mean color of all of `sub`'s subpixels (of one cell or two).
 pub(crate) fn mean_all(sub: &[Pixel]) -> Rgb {
-    let n = sub.len() as u32;
-    let sum = |f: fn(&Pixel) -> u8| sub.iter().map(|p| f(p) as u32).sum::<u32>();
-    let q = |v: u32| ((v + n / 2) / n) as u8;
-    Rgb {
-        r: q(sum(|p| p.r)),
-        g: q(sum(|p| p.g)),
-        b: q(sum(|p| p.b)),
-    }
+    ink_mean(sub, &[1; 16][..sub.len()])
 }
 
 /// Total ink of an average and of the thinnest lowercase letter in `table`:
@@ -841,11 +884,7 @@ const fn letter_inks(table: &[Glyph]) -> (u32, u32) {
     let (mut sum, mut n, mut thin, mut i) = (0, 0, u32::MAX, 0);
     while i < table.len() {
         if table[i].0.is_ascii_lowercase() {
-            let (mut ink, mut j) = (0, 0);
-            while j < 8 {
-                ink += table[i].1[j] as u32;
-                j += 1;
-            }
+            let ink = ink_total(&table[i].1);
             sum += ink;
             if ink < thin {
                 thin = ink;
@@ -859,28 +898,23 @@ const fn letter_inks(table: &[Glyph]) -> (u32, u32) {
 
 const LETTER_INKS: (u32, u32) = letter_inks(&GLYPHS);
 
-/// Scale `c` so a glyph with `ink` looks as bright as one with `ref_ink`
-/// would: thin glyphs are brightened and heavy ones dimmed. The light is
-/// scaled, not the encoded value: with display gamma 2.2, scaling a value by
-/// k scales its light by k^2.2, so a '.' (a fifth of a letter's ink) scaled
-/// by 5 gave off about 7× a letter's light. A glyph is taken to have at
-/// least `thin` ink (the thinnest letter's), as even light-matched, small
-/// punctuation stood out brighter than the letters around it. Brightening
-/// stops where the largest channel reaches 255, so the hue is kept. On a
-/// light background `c` is inverted (`flatten`), so thin glyphs get darker
-/// ink.
-pub(crate) fn compensate(c: Rgb, ink: &[u8], ref_ink: u32, thin: u32) -> Rgb {
-    brighten(c, gain(ink, ref_ink, thin))
-}
-
-/// `compensate`'s scale for a glyph with `ink`, before the 255 limit.
-fn gain(ink: &[u8], ref_ink: u32, thin: u32) -> f32 {
-    let cov = ink.iter().map(|&c| c as u32).sum::<u32>().max(thin);
+/// How much to `brighten` a glyph with `ink`, so it looks as bright as one
+/// with `ref_ink` would: thin glyphs are brightened and heavy ones dimmed.
+/// The light is scaled, not the encoded value: with display gamma 2.2,
+/// scaling a value by k scales its light by k^2.2, so a '.' (a fifth of a
+/// letter's ink) scaled by 5 gave off about 7× a letter's light. A glyph is
+/// taken to have at least `thin` ink (the thinnest letter's), as even
+/// light-matched, small punctuation stood out brighter than the letters
+/// around it.
+pub(crate) fn gain(ink: &[u8], ref_ink: u32, thin: u32) -> f32 {
+    let cov = ink_total(ink).max(thin);
     (ref_ink as f32 / cov as f32).powf(1.0 / 2.2)
 }
 
-/// Scale `c` by `k`, or as far as its largest channel can go.
-fn brighten(c: Rgb, k: f32) -> Rgb {
+/// Scale `c` by `k`, or only until its largest channel reaches 255, so the
+/// hue is kept. On a light background `c` is inverted (`flatten`), so this
+/// darkens the ink drawn.
+pub(crate) fn brighten(c: Rgb, k: f32) -> Rgb {
     let max = c.r.max(c.g).max(c.b) as f32;
     let k = k.min(255.0 / max);
     // Saturating: max · k is 255 at most, up to float error.
@@ -923,12 +957,18 @@ pub fn render_text(
     out: &mut Vec<u8>,
 ) {
     flatten(img, backdrop);
-    let mut sgr = flat_sgr(color_mode, backdrop);
+    let mut sgr = Sgr::new(color_mode, backdrop.light);
     let (cols, rows) = (img.cols(), img.rows());
     let sub = |col, row| img.cell(col, row);
     let lit: Vec<bool> = (0..rows * cols)
         .map(|i| ascii_glyph(&sub(i % cols, i / cols), &ASCII, i).0.0 != b' ')
         .collect();
+    // Each measured glyph's ink and its compensation, by character: found and
+    // worked out once, not per cell.
+    let mut measured = [None; 128];
+    for (g, ink) in &GLYPHS {
+        measured[*g as usize] = Some((ink, gain(ink, LETTER_INKS.0, LETTER_INKS.1)));
+    }
     // What each cell shows, as laid out; None for unlit cells and the second
     // cell of a full-width character.
     let mut grid: Vec<Option<Placed>> = vec![None; rows * cols];
@@ -963,11 +1003,8 @@ pub fn render_text(
                     // Glyphs not in the measured table get the plain cell
                     // mean, unscaled: about right for a letter, as the
                     // average letter's ink is.
-                    match GLYPHS.iter().find(|(g, _)| *g as char == p.ch) {
-                        Some((_, ink)) => {
-                            let (avg, thin) = LETTER_INKS;
-                            compensate(ink_mean(&s, ink), ink, avg, thin)
-                        }
+                    match measured.get(p.ch as usize).copied().flatten() {
+                        Some((ink, k)) => brighten(ink_mean(&s, ink), k),
                         None => mean(&s, 0xff),
                     }
                 };
@@ -989,6 +1026,7 @@ pub fn render_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::color::color_dist;
 
     fn px(r: u8, g: u8, b: u8, a: u8) -> Pixel {
         Pixel { r, g, b, a }
@@ -1106,6 +1144,31 @@ mod tests {
         ] {
             let s = block(&cells(&[pat], RED, BLUE), 1);
             assert!(s.contains(g1) || s.contains(g0), "{pat}: {s:?}");
+        }
+    }
+
+    #[test]
+    fn expanded_distances_are_color_dist() {
+        // `Sum::dist` and `closer_than_black` against `color_dist` itself.
+        for seed in 0..500u32 {
+            let v = |i: u32| (hash((seed * 32 + i) as usize) >> 8) as u8;
+            let sub: [Pixel; 8] = std::array::from_fn(|i| {
+                let i = i as u32 * 3;
+                px(v(i), v(i + 1), v(i + 2), 255)
+            });
+            let (mask, c) = (v(24), px(v(25), v(26), v(27), 255).rgb());
+            let on = |i: usize| mask >> i & 1 == 1;
+            let dist = |c| -> i32 {
+                let lit = (0..8).filter(|&i| on(i));
+                lit.map(|i| color_dist(sub[i].rgb(), c) as i32).sum()
+            };
+            let sum = Sum::of(&sub, mask);
+            assert_eq!(sum.dist(c), dist(c) - dist(Rgb::BLACK));
+            let closer = closer_than_black(&sub, c);
+            for (i, p) in sub.iter().enumerate() {
+                let want = color_dist(p.rgb(), c) < color_dist(p.rgb(), Rgb::BLACK);
+                assert_eq!(closer >> i & 1 == 1, want);
+            }
         }
     }
 
@@ -1245,7 +1308,7 @@ mod tests {
         let out = ascii_on(&cells(&["........", "########"], black, white), 2, LIGHT);
         assert_eq!(out[0], b' ');
         let (_, cov) = GLYPHS.iter().find(|(c, _)| *c == out[1]).unwrap();
-        let mean = cov.iter().map(|&c| c as u32).sum::<u32>() / 8;
+        let mean = ink_total(cov) / 8;
         assert!(mean > 160, "{} has mean coverage {mean}", out[1] as char);
         // Ink only in the bottom row still reads as an underscore.
         assert_eq!(
@@ -1261,7 +1324,7 @@ mod tests {
         let out = ascii(&cells(&["........", "########"], white, black), 2);
         assert_eq!(out[0], b' ');
         let (_, cov) = GLYPHS.iter().find(|(c, _)| *c == out[1]).unwrap();
-        let mean = cov.iter().map(|&c| c as u32).sum::<u32>() / 8;
+        let mean = ink_total(cov) / 8;
         assert!(mean > 160, "{} has mean coverage {mean}", out[1] as char);
     }
 
@@ -1395,9 +1458,7 @@ mod tests {
         let (_, thin_ink) = LETTER_INKS;
         let thinnest = GLYPHS
             .iter()
-            .find(|(g, ink)| {
-                g.is_ascii_lowercase() && ink.iter().map(|&c| c as u32).sum::<u32>() == thin_ink
-            })
+            .find(|(g, ink)| g.is_ascii_lowercase() && ink_total(ink) == thin_ink)
             .unwrap()
             .0 as char;
         let dot = text(&gray, 1, ColorMode::True, ".");

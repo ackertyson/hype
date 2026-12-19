@@ -1,4 +1,3 @@
-// -*- lexical-binding: t;-*-
 #[cfg(not(any(
     feature = "png",
     feature = "jpeg",
@@ -24,7 +23,7 @@ mod text;
 
 use color::Rgb;
 use image::Image;
-use render::ColorMode;
+use render::{Backdrop, ColorMode};
 use std::io::{IsTerminal, Write};
 use std::process;
 
@@ -106,22 +105,13 @@ fn load_image(opts: &Opts) -> Image {
     img
 }
 
-fn backdrop(opts: &Opts) -> render::Backdrop {
-    render::Backdrop {
-        bg: opts.bg,
-        light: opts.light,
-    }
-}
-
 /// Terminal text art.
 fn text_art(opts: &Opts, text: Option<(Vec<u8>, String)>) -> Vec<u8> {
     // A terminal draws any full-width character.
     let text = text.map(|t| prepare(opts, t, |_| true));
     let img = &mut load_image(opts);
-    let (bd, mut out) = (
-        backdrop(opts),
-        Vec::with_capacity(img.width * img.height * 12),
-    );
+    let bd = opts.backdrop;
+    let mut out = Vec::with_capacity(img.width * img.height * 12);
     match opts.mode {
         Mode::Block => render::render_block(img, opts.color, bd, &mut out),
         Mode::Braille => render::render_braille(img, opts.color, opts.threshold, bd, &mut out),
@@ -161,7 +151,7 @@ fn svg_out(opts: &Opts, text: Option<(Vec<u8>, String)>) -> Vec<u8> {
     let mut img = load_image(opts);
     let style = svg::Style {
         color: opts.color,
-        backdrop: backdrop(opts),
+        backdrop: opts.backdrop,
         tint: opts.tint,
         mask: opts.mask.as_deref(),
         strong: opts.strong,
@@ -243,8 +233,8 @@ struct Opts {
     mode: Mode,
     color: ColorMode,
     threshold: u8,
-    bg: Option<Rgb>,
-    light: bool,
+    /// `--bg` and `--light`.
+    backdrop: Backdrop,
     text: Option<String>,
     /// `--vertical`: text set in columns.
     vertical: bool,
@@ -296,8 +286,10 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
         mode: Mode::Ascii,
         color: default_color,
         threshold: 40,
-        bg: None,
-        light: false,
+        backdrop: Backdrop {
+            bg: None,
+            light: false,
+        },
         text: None,
         vertical: false,
         svg: false,
@@ -311,34 +303,31 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
     let (mut help, mut version) = (false, false);
     let mut mode = None;
     let mut color = None;
-    let mut threshold_given = false;
+    let mut threshold = None;
     let mut svg = false;
     // The word a bare --text took as its file, for the error if that left
     // no image (`--text img.png`, meant as stdin).
     let mut text_word = None;
 
-    let mut i = 0;
-    while i < args.len() {
-        // A long option's value may be attached with '=', or follow as the
-        // next word.
-        let (name, mut inline) = match args[i].split_once('=') {
-            Some((n, v)) if n.starts_with("--") => (n, Some(v)),
-            _ => (args[i].as_str(), None),
-        };
+    let mut args = Args {
+        rest: args,
+        inline: None,
+    };
+    while let Some(name) = args.next() {
         match name {
             "-h" | "--help" | "help" => help = true,
             "-v" | "--version" => version = true,
             "-l" | "--layer" => opts.layer = true,
             "-w" | "--width" => {
-                let val = take(args, &mut i, &mut inline, "width")?;
+                let val = args.value("width")?;
                 opts.width = Some(parse_num(val, "width")?);
             }
             "-H" | "--height" => {
-                let val = take(args, &mut i, &mut inline, "height")?;
+                let val = args.value("height")?;
                 opts.height = Some(parse_num(val, "height")?);
             }
             "-m" | "--mode" => {
-                let val = take(args, &mut i, &mut inline, "mode")?;
+                let val = args.value("mode")?;
                 mode = Some(match val {
                     "block" => Mode::Block,
                     "braille" => Mode::Braille,
@@ -348,15 +337,15 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
             }
             "--text" => {
                 // Without a file: stdin.
-                let given = inline.is_some();
-                let file = optional(args, &mut i, &mut inline, "text")?;
+                let given = args.inline.is_some();
+                let file = args.optional("text")?;
                 if !given {
                     text_word = file;
                 }
                 opts.text = Some(home(file.unwrap_or("-")));
             }
             "-c" | "--color" => {
-                let val = take(args, &mut i, &mut inline, "color")?;
+                let val = args.value("color")?;
                 color = Some(match val {
                     "true" => ColorMode::True,
                     "256" => ColorMode::Ansi256,
@@ -368,15 +357,15 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
             "--svg" => svg = true,
             "--pdf" => opts.pdf = true,
             "--print-width" => {
-                let val = take(args, &mut i, &mut inline, "print-width")?;
+                let val = args.value("print-width")?;
                 opts.print.0 = Some(parse_length(val, "print-width")?);
             }
             "--print-height" => {
-                let val = take(args, &mut i, &mut inline, "print-height")?;
+                let val = args.value("print-height")?;
                 opts.print.1 = Some(parse_length(val, "print-height")?);
             }
             "--lang" => {
-                let val = take(args, &mut i, &mut inline, "lang")?;
+                let val = args.value("lang")?;
                 opts.lang = Some(match val {
                     "ja" => Lang::Ja,
                     "zh" => Lang::Zh,
@@ -384,16 +373,17 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
                 });
             }
             "--tint" => {
-                opts.tint = match optional(args, &mut i, &mut inline, "tint")? {
+                opts.tint = match args.optional("tint")? {
                     Some(v) => match parse_num(v, "tint")? {
                         n @ 0..=100 => n,
                         _ => return Err("tint must be 0-100".into()),
                     },
+                    // At 75, pale glyphs wash out.
                     None => 50,
                 };
             }
             "--mask" => {
-                let val = take(args, &mut i, &mut inline, "mask")?;
+                let val = args.value("mask")?;
                 // Recursive's outlines are printable ASCII; an empty line
                 // would only shrink the rest.
                 if let Some(c) = val
@@ -410,19 +400,18 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
                 opts.mask = Some(val.to_string());
             }
             "-t" | "--threshold" => {
-                let val = take(args, &mut i, &mut inline, "threshold")?;
+                let val = args.value("threshold")?;
                 let n = parse_num::<u16>(val, "threshold")?;
                 if n > 255 {
                     return Err("threshold must be 0-255".into());
                 }
-                opts.threshold = n as u8;
-                threshold_given = true;
+                threshold = Some(n as u8);
             }
             "-b" | "--bg" => {
-                let val = take(args, &mut i, &mut inline, "bg")?;
-                opts.bg = Some(parse_bg(val)?);
+                let val = args.value("bg")?;
+                opts.backdrop.bg = Some(parse_bg(val)?);
             }
-            "--light" => opts.light = true,
+            "--light" => opts.backdrop.light = true,
             "--strong" => opts.strong = true,
             other => {
                 if other.starts_with('-') {
@@ -431,10 +420,9 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
                 opts.images.push(other.to_string());
             }
         }
-        if inline.is_some() {
+        if args.inline.is_some() {
             return Err(format!("{name} takes no value"));
         }
-        i += 1;
     }
     if svg && opts.pdf {
         return Err("--svg and --pdf are alternatives; give one".into());
@@ -447,8 +435,11 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
         (m, None) => m.unwrap_or(Mode::Ascii),
     };
     // Options that would have no effect are errors, not silently ignored.
-    if threshold_given && opts.mode != Mode::Braille {
-        return Err("--threshold works in braille mode only".into());
+    if let Some(t) = threshold {
+        if opts.mode != Mode::Braille {
+            return Err("--threshold works in braille mode only".into());
+        }
+        opts.threshold = t;
     }
     let flag = if opts.pdf { "--pdf" } else { "--svg" };
     if opts.svg {
@@ -461,19 +452,17 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
         if opts.pdf && opts.mask.is_some() {
             return Err("--mask works with --svg only, not --pdf".into());
         }
-        if !opts.pdf && opts.print != (None, None) {
-            return Err("--print-width and --print-height work with --pdf only".into());
-        }
         // A file has no terminal to detect: full color unless asked.
         opts.color = color.unwrap_or(ColorMode::True);
-    } else if opts.print != (None, None) {
-        return Err("--print-width and --print-height work with --pdf only".into());
     } else if opts.tint > 0 {
         return Err("--tint works with --svg or --pdf only".into());
     } else if opts.mask.is_some() {
         return Err("--mask works with --svg only".into());
     } else if let Some(c) = color {
         opts.color = c;
+    }
+    if opts.print != (None, None) && !opts.pdf {
+        return Err("--print-width and --print-height work with --pdf only".into());
     }
     if opts.vertical && opts.text.is_none() {
         return Err("--vertical works with --text only".into());
@@ -495,7 +484,7 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
         ));
     }
     if help {
-        let (color, light) = (opts.color, opts.light);
+        let (color, light) = (opts.color, opts.backdrop.light);
         return Ok(Command::Help { color, light });
     }
     if version {
@@ -522,39 +511,52 @@ fn home(path: &str) -> String {
     }
 }
 
-/// A required value: attached with '=' (and then not empty), else the next
-/// argument.
-fn take<'a>(
-    args: &'a [String],
-    i: &mut usize,
-    inline: &mut Option<&'a str>,
-    name: &str,
-) -> Result<&'a str, String> {
-    match inline.take() {
-        Some("") => Err(format!("missing value for --{name}")),
-        Some(v) => Ok(v),
-        None => {
-            *i += 1;
-            args.get(*i)
-                .map(String::as_str)
-                .ok_or_else(|| format!("missing value for --{name}"))
-        }
-    }
+/// The arguments not yet read.
+struct Args<'a> {
+    rest: &'a [String],
+    /// The value attached to the current option with '=', until it is taken.
+    inline: Option<&'a str>,
 }
 
-/// An optional value: as `take`, but none when there is no next argument or
-/// it is an option ('-' alone is a value: stdin).
-fn optional<'a>(
-    args: &'a [String],
-    i: &mut usize,
-    inline: &mut Option<&'a str>,
-    name: &str,
-) -> Result<Option<&'a str>, String> {
-    let next = args.get(*i + 1).map(String::as_str);
-    if inline.is_none() && next.is_none_or(|n| n.starts_with('-') && n != "-") {
-        return Ok(None);
+impl<'a> Args<'a> {
+    /// The next argument, without the value a long option may have attached.
+    fn next(&mut self) -> Option<&'a str> {
+        let arg = self.word()?;
+        match arg.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => {
+                self.inline = Some(value);
+                Some(name)
+            }
+            _ => Some(arg),
+        }
     }
-    take(args, i, inline, name).map(Some)
+
+    /// The next argument, whole.
+    fn word(&mut self) -> Option<&'a str> {
+        let (first, rest) = self.rest.split_first()?;
+        self.rest = rest;
+        Some(first)
+    }
+
+    /// A required value: attached with '=' (and then not empty), else the
+    /// next argument.
+    fn value(&mut self, name: &str) -> Result<&'a str, String> {
+        let value = match self.inline.take() {
+            Some(v) => Some(v).filter(|v| !v.is_empty()),
+            None => self.word(),
+        };
+        value.ok_or_else(|| format!("missing value for --{name}"))
+    }
+
+    /// An optional value: as `value`, but none when there is no next
+    /// argument or it is an option ('-' alone is a value: stdin).
+    fn optional(&mut self, name: &str) -> Result<Option<&'a str>, String> {
+        let option = |next: &String| next.starts_with('-') && next != "-";
+        if self.inline.is_none() && self.rest.first().is_none_or(option) {
+            return Ok(None);
+        }
+        self.value(name).map(Some)
+    }
 }
 
 fn parse_num<T: std::str::FromStr>(val: &str, name: &str) -> Result<T, String> {
@@ -592,19 +594,16 @@ fn parse_bg(s: &str) -> Result<Rgb, String> {
         "white" => Ok(Rgb::WHITE),
         _ => {
             let parts: Vec<&str> = s.split(',').collect();
-            if parts.len() != 3 {
+            let &[r, g, b] = &parts[..] else {
                 return Err(format!("invalid bg '{s}' (use black, white, or R,G,B)"));
-            }
-            let r = parts[0]
-                .parse::<u8>()
-                .map_err(|_| format!("invalid bg red: '{}'", parts[0]))?;
-            let g = parts[1]
-                .parse::<u8>()
-                .map_err(|_| format!("invalid bg green: '{}'", parts[1]))?;
-            let b = parts[2]
-                .parse::<u8>()
-                .map_err(|_| format!("invalid bg blue: '{}'", parts[2]))?;
-            Ok(Rgb { r, g, b })
+            };
+            let channel =
+                |name, v: &str| v.parse().map_err(|_| format!("invalid bg {name}: '{v}'"));
+            Ok(Rgb {
+                r: channel("red", r)?,
+                g: channel("green", g)?,
+                b: channel("blue", b)?,
+            })
         }
     }
 }
@@ -765,7 +764,7 @@ fn print_help(color: ColorMode, light: bool) {
         s
     };
     let help = style(HELP_TOP) + &style(HELP_REST);
-    let bd = render::Backdrop { bg: None, light };
+    let bd = Backdrop { bg: None, light };
 
     let lines: Vec<&str> = help.lines().collect();
     let help_width = lines.iter().map(|l| visible_width(l)).max().unwrap_or(0);
@@ -792,7 +791,7 @@ fn print_help(color: ColorMode, light: bool) {
 /// The logo, rendered by hype itself as large as fits beside the help text:
 /// `cols` wide, unless that would be more than `rows` tall. None if there is
 /// too little room or this build lacks PNG.
-fn logo(cols: usize, rows: usize, color: ColorMode, bd: render::Backdrop) -> Option<String> {
+fn logo(cols: usize, rows: usize, color: ColorMode, bd: Backdrop) -> Option<String> {
     if !cfg!(feature = "png") || cols < 16 {
         return None;
     }
@@ -843,7 +842,7 @@ mod tests {
         let opts = parse(&a, ColorMode::True).unwrap();
         assert_eq!(opts.images, ["photo.png"]);
         assert!(opts.mode == Mode::Ascii);
-        assert!(!opts.light);
+        assert!(!opts.backdrop.light);
     }
 
     #[test]
@@ -859,13 +858,13 @@ mod tests {
             "white", "--light",
         ]);
         let opts = parse(&a, ColorMode::True).unwrap();
-        assert!(opts.light);
+        assert!(opts.backdrop.light);
         assert_eq!(opts.width, Some(120));
         assert_eq!(opts.height, Some(40));
         assert!(matches!(opts.mode, Mode::Braille));
         assert_eq!(opts.color, ColorMode::Ansi256);
         assert_eq!(opts.threshold, 100);
-        assert_eq!(opts.bg, Some(Rgb::WHITE));
+        assert_eq!(opts.backdrop.bg, Some(Rgb::WHITE));
     }
 
     #[test]
@@ -1001,7 +1000,7 @@ mod tests {
         assert!(opts.mode == Mode::Braille);
         assert_eq!(opts.color, ColorMode::Ansi256);
         assert_eq!(opts.threshold, 100);
-        assert_eq!(opts.bg, Some(Rgb { r: 1, g: 2, b: 3 }));
+        assert_eq!(opts.backdrop.bg, Some(Rgb { r: 1, g: 2, b: 3 }));
         let a = args(&["--mode=ascii", "img.png"]);
         assert!(parse(&a, ColorMode::True).unwrap().mode == Mode::Ascii);
         // Only long options take '='; flags take no value at all.

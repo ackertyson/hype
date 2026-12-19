@@ -54,11 +54,7 @@ const fn letter_inks(ramp: &[Glyph]) -> LetterInks {
         let ((ch, w), cov) = ramp[i];
         let w = w as usize;
         if ch.is_ascii_lowercase() {
-            let (mut ink, mut j) = (0, 0);
-            while j < 8 {
-                ink += cov[j] as u32;
-                j += 1;
-            }
+            let ink = render::ink_total(&cov);
             sums[w] += ink;
             if ink < thin[w] {
                 thin[w] = ink;
@@ -140,7 +136,7 @@ struct Mark {
 /// coverage of them (zeros for none): 2×4, or 4×4 for a full-width cell.
 /// None if nothing would show.
 fn tint(sub: &[Pixel], cov: &[u8], ink: Rgb, strength: u32) -> Option<Rgb> {
-    let covered: u32 = cov.iter().map(|&c| c as u32).sum();
+    let covered = render::ink_total(cov);
     let open = cov.len() as u32 * 255 - covered;
     if open == 0 || strength == 0 {
         return None;
@@ -179,6 +175,25 @@ struct Wide {
     vertical: bool,
 }
 
+/// The shapes `marks` use, each once, in order.
+fn used_shapes(marks: &[Mark]) -> Vec<Shape> {
+    let mut used: Vec<Shape> = marks.iter().filter_map(|m| m.shape).collect();
+    used.sort_unstable();
+    used.dedup();
+    used
+}
+
+/// A glyph's outline in `paths` (`PATHS` or `ITALIC_PATHS`).
+fn outline(paths: &[((u8, u8), &'static str)], glyph: (u8, u8)) -> &'static str {
+    paths.iter().find(|p| p.0 == glyph).unwrap().1
+}
+
+/// The centers of a braille cell's lit dots, in cells.
+fn dots(mask: u8) -> impl Iterator<Item = (&'static str, &'static str)> {
+    let lit = (0..8).filter(move |i| mask >> i & 1 == 1);
+    lit.map(|i| (DOT_X[i % 2], DOT_Y[i / 2]))
+}
+
 /// A shape's element id: `g<weight index>-<char code>` for a glyph,
 /// `i<weight index>-<char code>` for an italic one, `j<weight
 /// index>-<char code>` for a full-width one (`v` for its vertical
@@ -203,7 +218,7 @@ impl std::fmt::Display for Id {
 /// (`--tint`, percent), the `--mask` text, if any, whether glyphs are all
 /// in the heaviest weight (`--strong`), whether the document is a PDF
 /// (`--pdf`, never with a mask) instead of SVG, and the PDF's page width
-/// and height in points, if given (`--page-width`, `--page-height`).
+/// and height in points, if given (`--print-width`, `--print-height`).
 #[derive(Clone, Copy)]
 pub struct Style<'a> {
     pub color: ColorMode,
@@ -299,7 +314,7 @@ struct Cell {
 impl Cell {
     /// The total ink ascii mode puts here.
     fn ink(&self) -> u32 {
-        self.cov.iter().map(|&v| v as u32).sum()
+        render::ink_total(&self.cov)
     }
 }
 
@@ -386,6 +401,8 @@ pub fn ascii(
     let mut marks = Vec::new();
     match text {
         None => marks.extend(cells.lit().map(|(col, row, c)| {
+            // Not compensated, even with `--strong`: dimming a heavy glyph to
+            // its cell's average washed it out on paper.
             let ink = render::ink_mean(&c.sub, &c.cov);
             style.mark(col, row, Shape::Glyph(c.glyph), ink, &c.sub, &c.cov)
         })),
@@ -447,7 +464,8 @@ fn narrow_glyph(ch: u8, italic: bool, cell: &Cell, ink: u32) -> (Shape, Rgb, &'s
     // checks); all have some ink.
     let g = (ch, w as u8);
     let cov = &table[(ch - b'!') as usize][w];
-    let c = render::compensate(render::ink_mean(&cell.sub, cov), cov, refs[w], thin[w]);
+    let gain = render::gain(cov, refs[w], thin[w]);
+    let c = render::brighten(render::ink_mean(&cell.sub, cov), gain);
     let shape = if italic {
         Shape::Italic(g)
     } else {
@@ -481,7 +499,7 @@ fn wide_glyph<'a>(
     // alike: letters are compensated to an average letter, not the cell).
     let heaviest = font.weight_count() - 1;
     let reach = ink.clamp(font.ink(index, 0), font.ink(index, heaviest));
-    let c = render::compensate(render::ink_mean(sub, cov), cov, reach, 0);
+    let c = render::brighten(render::ink_mean(sub, cov), render::gain(cov, reach, 0));
     let (code, vertical) = font.code(index);
     let shape = Shape::Wide(Wide {
         code,
@@ -600,34 +618,27 @@ fn write(
         w * 10,
         h * 10,
     );
-    let mut used: Vec<Shape> = marks.iter().filter_map(|m| m.shape).collect();
-    used.sort_unstable();
-    used.dedup();
-    for shape in used {
+    let narrow = |out: &mut Vec<u8>, id, d| {
+        let _ = writeln!(
+            out,
+            "<path id=\"{id}\" transform=\"{TRANSFORM}\" d=\"{d}\"/>"
+        );
+    };
+    for shape in used_shapes(marks) {
+        let id = Id(shape);
         match shape {
-            Shape::Glyph(g) | Shape::Italic(g) => {
-                let paths = match shape {
-                    Shape::Italic(_) => &ITALIC_PATHS,
-                    _ => &PATHS,
-                };
-                let d = paths.iter().find(|p| p.0 == g).unwrap().1;
-                let id = Id(shape);
-                let _ = writeln!(
-                    out,
-                    "<path id=\"{id}\" transform=\"{TRANSFORM}\" d=\"{d}\"/>"
-                );
-            }
+            Shape::Glyph(g) => narrow(out, id, outline(&PATHS, g)),
+            Shape::Italic(g) => narrow(out, id, outline(&ITALIC_PATHS, g)),
             Shape::Wide(g) => {
                 let font = font.expect("full-width shapes come from the font");
-                let (id, t) = (Id(shape), font.transform());
+                let t = font.transform();
                 let _ = write!(out, "<path id=\"{id}\" transform=\"{t}\" d=\"");
                 font.write_path(g.index, g.weight, out);
                 out.extend_from_slice(b"\"/>\n");
             }
             Shape::Dots(mask) => {
-                let _ = write!(out, "<g id=\"{}\">", Id(shape));
-                for i in (0..8).filter(|i| mask >> i & 1 == 1) {
-                    let (cx, cy) = (DOT_X[i % 2], DOT_Y[i / 2]);
+                let _ = write!(out, "<g id=\"{id}\">");
+                for (cx, cy) in dots(mask) {
                     let _ = write!(out, "<circle cx=\"{cx}\" cy=\"{cy}\" r=\"{DOT_R}\"/>");
                 }
                 out.extend_from_slice(b"</g>\n");
@@ -679,19 +690,19 @@ mod tests {
     use super::*;
 
     /// A solid cell's color, as tests write it.
-    type Tone = (u8, u8, u8);
+    pub(super) type Tone = (u8, u8, u8);
 
     const DARK: Backdrop = Backdrop {
         bg: None,
         light: false,
     };
-    const LIGHT: Backdrop = Backdrop {
+    pub(super) const LIGHT: Backdrop = Backdrop {
         bg: None,
         light: true,
     };
 
     /// A `cols`×1-cell image of solid cells.
-    fn solid(colors: &[Tone]) -> Image {
+    pub(super) fn solid(colors: &[Tone]) -> Image {
         let width = colors.len() * 2;
         let pixels = (0..width * 4)
             .map(|i| {
@@ -706,7 +717,7 @@ mod tests {
         }
     }
 
-    fn style(color: ColorMode, backdrop: Backdrop, tint: u32) -> Style<'static> {
+    pub(super) fn style(color: ColorMode, backdrop: Backdrop, tint: u32) -> Style<'static> {
         Style {
             color,
             backdrop,

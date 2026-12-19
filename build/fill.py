@@ -43,7 +43,7 @@ from fontTools.ttLib import TTCollection, TTFont
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "build"))
-from glyphs import FlattenPen  # noqa: E402
+from glyphs import FlattenPen, byte_lit, current_table  # noqa: E402
 
 TERMINAL_FONTS = "/System/Applications/Utilities/Terminal.app/Contents/Resources/Fonts"
 FONTS = [
@@ -121,21 +121,14 @@ def scores(fine):
 
 def check(cov):
     """Correlation of the 2x4 measurements with the committed GLYPHS."""
-    src = (ROOT / "src" / "render.rs").read_text()
-    body = re.search(r"const GLYPHS: \[\(u8, \[u8; 8\]\); \d+\] = \[(.*?)\n\];", src, re.S)
-    table = {
-        c[-1]: [int(v) for v in vals.split(",")]
-        for c, vals in re.findall(r"\(b'(\\?.)', \[([\d, ]+)\]\)", body.group(1))
-    }
     # GLYPHS is clipped at 255, so compare only below it.
-    pairs = [(a, b) for ch, t in table.items() if ch != " " for a, b in zip(cov[ch][0], t) if b < 255]
+    pairs = [(a, b) for ch, t in current_table() if ch != " " for a, b in zip(cov[ch][0], t) if b < 255]
     xs, ys = zip(*pairs)
     return st.correlation(xs, ys)
 
 
 def entry(ch, cov):
-    lit = "\\'" if ch == "'" else "\\\\" if ch == "\\" else ch
-    return f"    (b'{lit}', [{', '.join(map(str, cov))}]),"
+    return f"    ({byte_lit(ch)}, [{', '.join(map(str, cov))}]),"
 
 
 def main():

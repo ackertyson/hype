@@ -13,7 +13,7 @@
 //! compressed: that would need a deflate implementation, for a smaller
 //! file only.
 
-use super::{DOT_R, DOT_X, DOT_Y, Mark, Shape, Style};
+use super::{DOT_R, Mark, Shape, Style, dots, outline, used_shapes};
 use crate::cjk::Font;
 use crate::color::Rgb;
 use crate::recursive::{ITALIC_PATHS, PATHS, TRANSFORM};
@@ -58,15 +58,10 @@ pub(super) fn write(
     style: Style,
     font: Option<&Font>,
 ) {
-    let (paper, ink) = if style.backdrop.light {
-        (Rgb::WHITE, Rgb::BLACK)
-    } else {
-        (Rgb::BLACK, Rgb::WHITE)
-    };
+    let paper = style.backdrop.paper();
+    let ink = paper.inverted();
     let (w, h) = (cols, rows * 2);
-    let mut used: Vec<Shape> = marks.iter().filter_map(|m| m.shape).collect();
-    used.sort_unstable();
-    used.dedup();
+    let used = used_shapes(marks);
 
     let mut page = Vec::new();
     let (width, height) = page_size(w, h, style.page);
@@ -121,18 +116,15 @@ pub(super) fn write(
     object(out, &dict, None);
     object(out, "", Some(&page));
     let (mut form, mut path) = (Vec::new(), Vec::new());
+    let narrow = |form: &mut Vec<u8>, d: &str| {
+        write_matrix(form, TRANSFORM);
+        write_outline(form, d.as_bytes());
+    };
     for &shape in &used {
         form.clear();
         match shape {
-            Shape::Glyph(g) | Shape::Italic(g) => {
-                let paths = match shape {
-                    Shape::Italic(_) => &ITALIC_PATHS,
-                    _ => &PATHS,
-                };
-                let d = paths.iter().find(|p| p.0 == g).unwrap().1;
-                write_matrix(&mut form, TRANSFORM);
-                write_outline(&mut form, d.as_bytes());
-            }
+            Shape::Glyph(g) => narrow(&mut form, outline(&PATHS, g)),
+            Shape::Italic(g) => narrow(&mut form, outline(&ITALIC_PATHS, g)),
             Shape::Wide(g) => {
                 let font = font.expect("full-width shapes come from the font");
                 path.clear();
@@ -141,8 +133,8 @@ pub(super) fn write(
                 write_outline(&mut form, &path);
             }
             Shape::Dots(mask) => {
-                for i in (0..8).filter(|i| mask >> i & 1 == 1) {
-                    write_dot(&mut form, DOT_X[i % 2], DOT_Y[i / 2]);
+                for (cx, cy) in dots(mask) {
+                    write_dot(&mut form, cx, cy);
                 }
                 form.extend_from_slice(b"f");
             }
@@ -364,9 +356,12 @@ fn write_dot(out: &mut Vec<u8>, cx: &str, cy: &str) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{LIGHT, Tone, solid, style};
     use super::*;
+    use crate::render::ColorMode;
+    use crate::text::Text;
 
-    fn outline(d: &str) -> String {
+    fn converted(d: &str) -> String {
         let mut out = Vec::new();
         write_outline(&mut out, d.as_bytes());
         String::from_utf8(out).unwrap()
@@ -377,7 +372,7 @@ mod tests {
         // m's second pair is a line; h and v move along one axis; z returns
         // to the start, and a relative m then starts from there.
         assert_eq!(
-            outline("m10 20 5 0h-2v3zm1 1l1-1z"),
+            converted("m10 20 5 0h-2v3zm1 1l1-1z"),
             "30 60 m\n45 60 l\n39 60 l\n39 69 l\nh\n33 63 m\n36 60 l\nh\nf"
         );
     }
@@ -388,17 +383,17 @@ mod tests {
         // (2, 2) and (4, 2), tripled. t mirrors the control: through (9, -3)
         // to (12, 0), so controls (8, -2), (10, -2).
         assert_eq!(
-            outline("m0 0q3 3 6 0t6 0"),
+            converted("m0 0q3 3 6 0t6 0"),
             "0 0 m\n6 6 12 6 18 0 c\n24 -6 30 -6 36 0 c\nf"
         );
         // A t after anything but a quadratic is controlled by the current
         // point: a straight line, as a cubic.
-        assert_eq!(outline("m0 0t3 0"), "0 0 m\n0 0 3 0 9 0 c\nf");
+        assert_eq!(converted("m0 0t3 0"), "0 0 m\n0 0 3 0 9 0 c\nf");
     }
 
     #[test]
     fn cubics_are_relative_to_their_start() {
-        assert_eq!(outline("m1 1c1 0 2 1 2 2"), "3 3 m\n6 3 9 6 9 9 c\nf");
+        assert_eq!(converted("m1 1c1 0 2 1 2 2"), "3 3 m\n6 3 9 6 9 9 c\nf");
     }
 
     #[test]
@@ -410,7 +405,7 @@ mod tests {
         let cjk = fixture.lines().map(|l| l.splitn(3, ' ').nth(2).unwrap());
         let recursive = PATHS.iter().chain(ITALIC_PATHS.iter()).map(|p| p.1);
         for d in recursive.chain(cjk) {
-            let s = outline(d);
+            let s = converted(d);
             assert!(
                 s.starts_with(|c: char| c.is_ascii_digit() || c == '-'),
                 "{d}"
@@ -422,47 +417,26 @@ mod tests {
 
     /// `colors` as a row of solid cells, drawn as a PDF: braille, or ascii
     /// with tints and full-width text from the fixture.
-    fn pdf(colors: &[(u8, u8, u8)], braille: bool, text: Option<&str>) -> String {
+    fn pdf(colors: &[Tone], braille: bool, text: Option<&str>) -> String {
         render(colors, braille, text, (None, None))
     }
 
     /// `colors` as ascii on a page of the given size.
-    fn pdf_sized(colors: &[(u8, u8, u8)], page: (Option<f64>, Option<f64>)) -> String {
+    fn pdf_sized(colors: &[Tone], page: (Option<f64>, Option<f64>)) -> String {
         render(colors, false, None, page)
     }
 
     fn render(
-        colors: &[(u8, u8, u8)],
+        colors: &[Tone],
         braille: bool,
         text: Option<&str>,
         page: (Option<f64>, Option<f64>),
     ) -> String {
-        use crate::image::Image;
-        use crate::render::{Backdrop, ColorMode};
-        use crate::text::Text;
-        let width = colors.len() * 2;
-        let pixels = (0..width * 4)
-            .map(|i| {
-                let (r, g, b) = colors[i % width / 2];
-                crate::color::Pixel { r, g, b, a: 255 }
-            })
-            .collect();
-        let mut img = Image {
-            pixels,
-            width,
-            height: 4,
-        };
+        let mut img = solid(colors);
         let style = Style {
-            color: ColorMode::True,
-            backdrop: Backdrop {
-                bg: None,
-                light: true,
-            },
-            tint: 50,
-            mask: None,
-            strong: false,
             pdf: true,
             page,
+            ..style(ColorMode::True, LIGHT, 50)
         };
         let mut out = Vec::new();
         if braille {
