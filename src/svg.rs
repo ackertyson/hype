@@ -217,8 +217,8 @@ impl std::fmt::Display for Id {
 /// How the image is drawn: the color mode, the backdrop, the tint strength
 /// (`--tint`, percent), the `--mask` text, if any, whether glyphs are all
 /// in the heaviest weight (`--strong`), whether the document is a PDF
-/// (`--pdf`, never with a mask) instead of SVG, and the PDF's page width
-/// and height in points, if given (`--print-width`, `--print-height`).
+/// (`--pdf`) instead of SVG, and the PDF's page width and height in points,
+/// if given (`--print-width`, `--print-height`).
 #[derive(Clone, Copy)]
 pub struct Style<'a> {
     pub color: ColorMode,
@@ -573,15 +573,24 @@ const MASK_SPACE: isize = 100;
 /// font units, about a fourteenth of a capital's height): lines almost touch.
 const MASK_GAP: isize = 100;
 
-/// `--mask`: the text in Recursive's heaviest weight, white on nothing, at
-/// the font's own proportions but with a narrow space (`MASK_SPACE`), each
-/// line centered in a block that a nested `<svg>` fits and centers on the
-/// canvas. Lines are stacked by their own ink (`HEAVY_INK`), not the line
-/// height, which would leave about a capital's height between all-caps
-/// lines. The viewBox is in path units, so every number is an integer
-/// (advances are multiples of 100, so half a difference is whole). Lines are
-/// as given (none blank); a space has no outline.
-fn write_mask(out: &mut Vec<u8>, text: &str, w: usize, h: usize) {
+/// `--mask`'s letters, in path units, and the block of them on the canvas.
+struct Mask {
+    /// The block's corner and scale, in cell units.
+    left: f64,
+    top: f64,
+    scale: f64,
+    /// Each letter's place in the block, and its outline.
+    letters: Vec<(isize, isize, &'static str)>,
+}
+
+/// `--mask`: the text in Recursive's heaviest weight, at the font's own
+/// proportions but with a narrow space (`MASK_SPACE`), each line centered in
+/// a block that is fit to and centered on the `w`×`h` canvas. Lines are
+/// stacked by their own ink (`HEAVY_INK`), not the line height, which would
+/// leave about a capital's height between all-caps lines. Letters are placed
+/// in integers (advances are multiples of 100, so half a difference is
+/// whole). Lines are as given (none blank); a space has no outline.
+fn place_mask(text: &str, w: usize, h: usize) -> Mask {
     let heaviest = WEIGHTS.len() as u8 - 1;
     let advance = |ch: u8| if ch == b' ' { MASK_SPACE } else { MASK_CELL };
     let lines: Vec<&[u8]> = text.split('\n').map(str::as_bytes).collect();
@@ -597,29 +606,32 @@ fn write_mask(out: &mut Vec<u8>, text: &str, w: usize, h: usize) {
         })
         .collect();
     let height: isize = inks.iter().map(|(t, b)| b - t + MASK_GAP).sum::<isize>() - MASK_GAP;
-    let _ = write!(
-        out,
-        "<mask id=\"mask\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"{w}\" height=\"{h}\">\n\
-         <svg viewBox=\"0 0 {} {height}\" width=\"{w}\" height=\"{h}\" fill=\"#fff\">\n",
-        longest,
-    );
+    let (w, h) = (w as f64, h as f64);
+    let (block_w, block_h) = (longest as f64, height as f64);
+    let scale = (w / block_w).min(h / block_h);
+    let mut letters = Vec::new();
     let mut ink_top = 0;
     for (line, (top, bottom)) in lines.iter().zip(inks) {
         let mut x = (longest - width(line)) / 2;
         let y = ink_top - top;
         for &ch in line.iter() {
             if let Some((_, d)) = PATHS.iter().find(|p| p.0 == (ch, heaviest)) {
-                let _ = writeln!(out, "<path transform=\"translate({x} {y})\" d=\"{d}\"/>");
+                letters.push((x, y, *d));
             }
             x += advance(ch);
         }
         ink_top += bottom - top + MASK_GAP;
     }
-    out.extend_from_slice(b"</svg>\n</mask>\n");
+    Mask {
+        left: (w - block_w * scale) / 2.0,
+        top: (h - block_h * scale) / 2.0,
+        scale,
+        letters,
+    }
 }
 
-/// The SVG document: background, the shapes used (full-width ones from
-/// `font`), then the marks, inside the mask if there is one. Or the PDF.
+/// The SVG document: the shapes used (full-width ones from `font`), then the
+/// background and the marks, only inside the mask if there is one. Or the PDF.
 fn write(
     out: &mut Vec<u8>,
     cols: usize,
@@ -642,7 +654,7 @@ fn write(
     let _ = write!(
         out,
         "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {w} {h}\" width=\"{}\" height=\"{}\">\n\
-         <rect width=\"{w}\" height=\"{h}\" fill=\"{paper}\"/>\n<defs>\n",
+         <defs>\n",
         w * 10,
         h * 10,
     );
@@ -673,13 +685,22 @@ fn write(
             }
         }
     }
-    if let Some(text) = style.mask {
-        write_mask(out, text, w, h);
-    }
     out.extend_from_slice(b"</defs>\n");
-    if style.mask.is_some() {
-        out.extend_from_slice(b"<g mask=\"url(#mask)\">\n");
+    if let Some(text) = style.mask {
+        // Not a `<mask>`: that is defined per pixel, so viewers and
+        // converters may rasterize the art inside it.
+        let m = place_mask(text, w, h);
+        let _ = writeln!(
+            out,
+            "<clipPath id=\"mask\" transform=\"translate({} {}) scale({})\">",
+            m.left, m.top, m.scale
+        );
+        for (x, y, d) in m.letters {
+            let _ = writeln!(out, "<path transform=\"translate({x} {y})\" d=\"{d}\"/>");
+        }
+        out.extend_from_slice(b"</clipPath>\n<g clip-path=\"url(#mask)\">\n");
     }
+    let _ = writeln!(out, "<rect width=\"{w}\" height=\"{h}\" fill=\"{paper}\"/>");
     if marks.iter().any(|m| m.tint.is_some()) {
         // Crisp edges, or antialiasing leaves hairline seams between cells.
         // Each tint is its own path, not a `<use>`: Chrome instantiates every
@@ -804,9 +825,9 @@ mod tests {
             &mut out,
         );
         let s = String::from_utf8(out).unwrap();
-        // The paper is outside the mask; the tints and glyphs inside it.
-        let (paper, mask) = (s.find("<rect ").unwrap(), s.find("<g mask=").unwrap());
-        assert!(paper < mask && mask < s.find("<use ").unwrap(), "{s}");
+        // Everything drawn is inside the mask, the paper too.
+        let (mask, paper) = (s.find("<g clip-path=").unwrap(), s.find("<rect ").unwrap());
+        assert!(mask < paper && paper < s.find("<use ").unwrap(), "{s}");
         assert!(s.ends_with("</g>\n</g>\n</svg>"), "{s}");
         let heavy = |c| PATHS.iter().find(|p| p.0 == (c, 4)).unwrap().1;
         let ink = |c| {
@@ -822,10 +843,16 @@ mod tests {
         let next = bottom1 - top1 + MASK_GAP as i16;
         let height = next + c.1 - c.0;
         // Two cells and a narrow space wide by the two lines' ink, fit and
-        // centered on the 4×2-unit canvas by the nested svg.
-        let viewbox = format!("<svg viewBox=\"0 0 2500 {height}\" width=\"4\" height=\"2\"");
-        assert!(s.contains(&viewbox), "{s}");
-        let glyphs: Vec<&str> = s.lines().filter(|l| l.contains("translate(")).collect();
+        // centered on the 4×2-unit canvas; the height is what limits it.
+        let scale = 2.0 / height as f64;
+        let left = (4.0 - 2500.0 * scale) / 2.0;
+        let clip =
+            format!("<clipPath id=\"mask\" transform=\"translate({left} 0) scale({scale})\">");
+        assert!(s.contains(&clip), "{s}");
+        let glyphs: Vec<&str> = s
+            .lines()
+            .filter(|l| l.starts_with("<path transform=\"translate("))
+            .collect();
         let path = |x, y, ch| {
             format!(
                 "<path transform=\"translate({x} {y})\" d=\"{}\"/>",

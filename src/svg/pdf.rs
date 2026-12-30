@@ -13,7 +13,7 @@
 //! compressed: that would need a deflate implementation, for a smaller
 //! file only.
 
-use super::{DOT_R, Mark, Shape, Style, dots, outline, used_shapes};
+use super::{DOT_R, Mark, Shape, Style, dots, outline, place_mask, used_shapes};
 use crate::cjk::Font;
 use crate::color::Rgb;
 use crate::recursive::{ITALIC_PATHS, PATHS, TRANSFORM};
@@ -68,6 +68,19 @@ pub(super) fn write(
     let (sx, sy) = (Num(width / w as f64), Num(height / h as f64));
     let (width, height) = (Num(width), Num(height));
     let _ = writeln!(page, "{sx} 0 0 -{sy} 0 {height} cm");
+    if let Some(text) = style.mask {
+        // One path of every letter, clipping the rest of the page. Its matrix
+        // is undone by the inverse: restoring the state would drop the clip.
+        let m = place_mask(text, w, h);
+        let scale = m.scale / 3.0;
+        let _ = writeln!(page, "{scale} 0 0 {scale} {} {} cm", m.left, m.top);
+        for (x, y, d) in m.letters {
+            write_path(&mut page, d.as_bytes(), (x as i64, y as i64));
+        }
+        let (left, top) = (-m.left / scale, -m.top / scale);
+        let scale = 1.0 / scale;
+        let _ = writeln!(page, "W n\n{scale} 0 0 {scale} {left} {top} cm");
+    }
     let mut color = Colors(None);
     color.set(&mut page, paper);
     let _ = writeln!(page, "0 0 {w} {h} re f");
@@ -212,15 +225,21 @@ fn write_matrix(out: &mut Vec<u8>, svg: &str) {
     );
 }
 
-/// Compact SVG path data (build/glyphs.py's: relative commands m, l, h, v,
-/// q, t, c, z, integer arguments, a letter only where the command changes)
-/// as PDF path operators at three times the size, then a fill (nonzero, as
-/// in SVG). Quadratics become their exact cubics, whose control points lie
-/// two thirds of the way from each end to the quadratic's.
+/// A glyph's outline (`write_path`), then a fill (nonzero, as in SVG).
 fn write_outline(out: &mut Vec<u8>, d: &[u8]) {
+    write_path(out, d, (0, 0));
+    out.extend_from_slice(b"f");
+}
+
+/// Compact SVG path data (build/glyphs.py's: relative commands m, l, h, v,
+/// q, t, c, z, integer arguments, a letter only where the command changes),
+/// moved by `origin`, as PDF path operators at three times the size.
+/// Quadratics become their exact cubics, whose control points lie two thirds
+/// of the way from each end to the quadratic's.
+fn write_path(out: &mut Vec<u8>, d: &[u8], origin: (i64, i64)) {
     // The current point, the subpath's start, and the last quadratic's
     // control point (for t), in path units.
-    let (mut x, mut y, mut start) = (0i64, 0i64, (0, 0));
+    let ((mut x, mut y), mut start) = (origin, origin);
     let mut ctrl: Option<(i64, i64)> = None;
     let mut cmd = 0;
     let mut first = false;
@@ -320,7 +339,6 @@ fn write_outline(out: &mut Vec<u8>, d: &[u8]) {
         }
         first = false;
     }
-    out.extend_from_slice(b"f");
 }
 
 /// A braille dot, a circle of radius `DOT_R` at (`cx`, `cy`), in cells, as
@@ -504,6 +522,34 @@ mod tests {
         );
         assert!(objs[4].contains("/Subtype/Form/BBox[-2 -2 4 4]"), "{s}");
         assert!(objs[4].ends_with(" c\nh\nf\nendstream"), "{s}");
+    }
+
+    #[test]
+    fn mask_clips_the_art_and_its_paper() {
+        let style = Style {
+            pdf: true,
+            mask: Some("AB"),
+            ..style(ColorMode::True, LIGHT, 0)
+        };
+        let mut out = Vec::new();
+        super::super::ascii(&mut solid(&[(0, 0, 0); 2]), style, None, None, &mut out);
+        let s = String::from_utf8(out).unwrap();
+        // After the page's matrix, both letters as one clip with nothing
+        // drawn before it, then the paper and the art.
+        let (_, rest) = objects(&s)[3].split_once("7.5 0 0 -7.5 0 15 cm\n").unwrap();
+        let (clip, art) = rest.split_once("W n\n").unwrap();
+        assert!(!clip.contains("f\n") && clip.ends_with("h\n"), "{s}");
+        let (inverse, art) = art.split_once('\n').unwrap();
+        assert!(art.starts_with("1 1 1 rg\n0 0 2 2 re f\n"), "{s}");
+        assert!(art.contains(" Do Q\n"), "{s}");
+        // The two matrices cancel out.
+        let matrix = |s: &str| -> Vec<f64> {
+            let s = s.strip_suffix(" cm").unwrap();
+            s.split(' ').map(|v| v.parse().unwrap()).collect()
+        };
+        let (m, i) = (matrix(clip.lines().next().unwrap()), matrix(inverse));
+        assert!((m[0] * i[0] - 1.0).abs() < 1e-9 && (m[3] * i[3] - 1.0).abs() < 1e-9);
+        assert!((m[0] * i[4] + m[4]).abs() < 1e-9 && (m[3] * i[5] + m[5]).abs() < 1e-9);
     }
 
     #[test]

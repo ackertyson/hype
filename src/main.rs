@@ -449,15 +449,12 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
         if opts.mode == Mode::Block {
             return Err(format!("{flag} draws ascii or braille mode, not block"));
         }
-        if opts.pdf && opts.mask.is_some() {
-            return Err("--mask works with --svg only, not --pdf".into());
-        }
         // A file has no terminal to detect: full color unless asked.
         opts.color = color.unwrap_or(ColorMode::True);
     } else if opts.tint > 0 {
         return Err("--tint works with --svg or --pdf only".into());
     } else if opts.mask.is_some() {
-        return Err("--mask works with --svg only".into());
+        return Err("--mask works with --svg or --pdf only".into());
     } else if let Some(c) = color {
         opts.color = c;
     }
@@ -646,7 +643,7 @@ $hOptions:$0
   $b--text$0 [$a<FILE>$0]       Draw with this text $d(default: stdin; implies ascii)$0
   $b--vertical$0            Text: top to bottom, in columns from the right
 $s  $b--svg$0                 Vector SVG output, ascii or braille $d(default: ascii)$0
-$s  $b--pdf$0                 Vector PDF output, like --svg $d(but no --mask)$0
+$s  $b--pdf$0                 Vector PDF output, like --svg
 $s  $b--print-width$0 $a<LEN>$0   PDF: page width, e.g. $y31in$0, $y80cm$0 $d(in, cm, mm, pt)$0
 $s  $b--print-height$0 $a<LEN>$0  PDF: page height $d(width or height alone keeps aspect)$0
 $s  $b--lang$0 $a<LANG>$0         SVG text: CJK glyph data, $yja$0 or $yzh$0
@@ -694,7 +691,7 @@ $s  - --pdf: stdout is instead one PDF page (binary), then a newline; 7.5pt
 $s    per cell unit, or the --print-width/--print-height page size. -w/-H
 $s    set the number of cells, not the page size.
 $s  - --mask TEXT: printable ASCII and newlines, no blank lines; scaled to
-$s    fit and centered.
+$s    fit and centered. The area around the text is transparent.
   - Errors: one line \"hype: <message>\" on stderr, exit status 1, also for
     options with no effect (e.g. -t outside braille). If the
     reader closes the pipe early, hype stops without an error.
@@ -708,17 +705,9 @@ $s             HYPE_DATA sets the directory of --lang data files.
 
 $hExamples:$0
   $bhype$0 logo.png                     $d# fit the terminal width$0
-  $bhype$0 icon.png -w 32 -H 16         $d# exactly 32x16 cells$0
-  $bhype$0 logo.png -w 60 -c 256        $d# for a 256-color terminal$0
-  $bhype$0 logo.png -c gray             $d# plain ASCII, no escape codes$0
-  $bhype$0 logo.png -w 80 > logo.ans    $d# save now, show later with cat$0
-  $bhype$0 -l frame.png icon.png        $d# icon centered over frame$0
-  $bhype$0 logo.png --text chapter.txt  $d# the image drawn in a book's words$0
-  $bfortune$0 | $bhype$0 logo.png --text    $d# ...or in piped text$0
-$s  $bhype$0 photo.jpg -w 200 --svg --light > print.svg  $d# vector art to print$0
-$s  $bhype$0 photo.jpg -w 200 --pdf --light --print-height 30in > print.pdf
-$s  $bhype$0 ink.png --svg --text book.txt --mask $'MASK\\nTHIS' > scroll.svg
-$s  $bhype$0 ink.png --svg --text sutra.txt --lang ja --vertical > scroll.svg
+  $bhype$0 logo.png -w 80               $d# specify output width in columns$0
+  $bhype$0 logo.png --text chapter.txt  $d# render with input text$0
+$s  $bhype$0 logo.png --svg > logo.svg    $d# vector art$0
 ";
 
 fn print_help(color: ColorMode, light: bool) {
@@ -1075,7 +1064,6 @@ mod tests {
             "--pdf draws ascii or braille",
         );
         expect_err(&["img.png", "--pdf", "--svg"], "alternatives");
-        expect_err(&["img.png", "--pdf", "--mask", "Hi"], "not --pdf");
         expect_err(&["img.png", "--pdf=1"], "--pdf takes no value");
     }
 
@@ -1144,9 +1132,9 @@ mod tests {
         let a = args(&["img.png", "--svg", "--mask", "SOME\nPHRASE"]);
         let opts = parse(&a, ColorMode::True).unwrap();
         assert_eq!(opts.mask.as_deref(), Some("SOME\nPHRASE"));
-        let opts = parse(&args(&["img.png", "--svg", "--mask=Hi"]), ColorMode::True);
+        let opts = parse(&args(&["img.png", "--pdf", "--mask=Hi"]), ColorMode::True);
         assert_eq!(opts.unwrap().mask.as_deref(), Some("Hi"));
-        expect_err(&["img.png", "--mask", "Hi"], "--svg only");
+        expect_err(&["img.png", "--mask", "Hi"], "--svg or --pdf only");
         expect_err(&["img.png", "--svg", "--mask"], "missing value");
         expect_err(&["img.png", "--svg", "--mask", "A\n\nB"], "empty line");
         expect_err(&["img.png", "--svg", "--mask", "A\n "], "empty line");

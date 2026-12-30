@@ -66,7 +66,7 @@ Run `hype help` for complete list of options.
 
 - **SVG and PDF** — `--svg` and `--pdf` draw ASCII (including `--text`) and braille as vector art in the [Recursive](https://github.com/arrowtype/recursive) font, for screens or print
   - `--light` for ink on paper
-  - `--mask TEXT` shows the art only inside TEXT (`--mask $'HYPE\nIT UP'` in bash or zsh, `--mask HYPE\nIT\ UP` in fish)
+  - `--mask TEXT` shows the art only inside TEXT, on a transparent background (`--mask $'HYPE\nIT UP'` in bash or zsh, `--mask HYPE\nIT\ UP` in fish)
   - `build/wallpaper.sh art.svg 3840x2160` renders an SVG to a PNG of that exact size (needs librsvg and ImageMagick)
 - **Japanese and Chinese text** — In the terminal, or in SVG and PDF
   - `--text` keeps full-width CJK, two cells each
