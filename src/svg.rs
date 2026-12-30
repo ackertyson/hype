@@ -215,16 +215,17 @@ impl std::fmt::Display for Id {
 }
 
 /// How the image is drawn: the color mode, the backdrop, the tint strength
-/// (`--tint`, percent), the `--mask` text, if any, whether glyphs are all
-/// in the heaviest weight (`--strong`), whether the document is a PDF
-/// (`--pdf`) instead of SVG, and the PDF's page width and height in points,
-/// if given (`--print-width`, `--print-height`).
+/// (`--tint`, percent), the `--mask` text, if any, and its rotation
+/// (`--mask-rotate`, degrees clockwise), whether glyphs are all in the
+/// heaviest weight (`--strong`), whether the document is a PDF (`--pdf`)
+/// instead of SVG, and the PDF's page width and height in points, if given
+/// (`--print-width`, `--print-height`).
 #[derive(Clone, Copy)]
 pub struct Style<'a> {
     pub color: ColorMode,
     pub backdrop: Backdrop,
     pub tint: u32,
-    pub mask: Option<&'a str>,
+    pub mask: Option<(&'a str, f64)>,
     pub strong: bool,
     pub pdf: bool,
     pub page: (Option<f64>, Option<f64>),
@@ -575,22 +576,23 @@ const MASK_GAP: isize = 100;
 
 /// `--mask`'s letters, in path units, and the block of them on the canvas.
 struct Mask {
-    /// The block's corner and scale, in cell units.
-    left: f64,
-    top: f64,
-    scale: f64,
+    /// From the block's path units to the canvas's cell units, in the order
+    /// SVG and PDF both write a matrix: a rotation and even scale (a, b, -b,
+    /// a), then the place of the block's corner.
+    matrix: [f64; 6],
     /// Each letter's place in the block, and its outline.
     letters: Vec<(isize, isize, &'static str)>,
 }
 
 /// `--mask`: the text in Recursive's heaviest weight, at the font's own
 /// proportions but with a narrow space (`MASK_SPACE`), each line centered in
-/// a block that is fit to and centered on the `w`×`h` canvas. Lines are
-/// stacked by their own ink (`HEAVY_INK`), not the line height, which would
-/// leave about a capital's height between all-caps lines. Letters are placed
-/// in integers (advances are multiples of 100, so half a difference is
-/// whole). Lines are as given (none blank); a space has no outline.
-fn place_mask(text: &str, w: usize, h: usize) -> Mask {
+/// a block that is turned `degrees` clockwise, then fit to and centered on
+/// the `w`×`h` canvas. Lines are stacked by their own ink (`HEAVY_INK`), not
+/// the line height, which would leave about a capital's height between
+/// all-caps lines. Letters are placed in integers (advances are multiples of
+/// 100, so half a difference is whole). Lines are as given (none blank); a
+/// space has no outline.
+fn place_mask((text, degrees): (&str, f64), w: usize, h: usize) -> Mask {
     let heaviest = WEIGHTS.len() as u8 - 1;
     let advance = |ch: u8| if ch == b' ' { MASK_SPACE } else { MASK_CELL };
     let lines: Vec<&[u8]> = text.split('\n').map(str::as_bytes).collect();
@@ -608,7 +610,15 @@ fn place_mask(text: &str, w: usize, h: usize) -> Mask {
     let height: isize = inks.iter().map(|(t, b)| b - t + MASK_GAP).sum::<isize>() - MASK_GAP;
     let (w, h) = (w as f64, h as f64);
     let (block_w, block_h) = (longest as f64, height as f64);
-    let scale = (w / block_w).min(h / block_h);
+    // Rounded, so quarter turns are exact and output doesn't depend on the
+    // platform's sine; adding 0 makes a -0 plain.
+    let round = |v: f64| (v * 1e12).round() / 1e12 + 0.0;
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let (sin, cos) = (round(sin), round(cos));
+    // The turned block's bounding box is what must fit.
+    let box_w = block_w * cos.abs() + block_h * sin.abs();
+    let box_h = block_w * sin.abs() + block_h * cos.abs();
+    let scale = (w / box_w).min(h / box_h);
     let mut letters = Vec::new();
     let mut ink_top = 0;
     for (line, (top, bottom)) in lines.iter().zip(inks) {
@@ -623,9 +633,15 @@ fn place_mask(text: &str, w: usize, h: usize) -> Mask {
         ink_top += bottom - top + MASK_GAP;
     }
     Mask {
-        left: (w - block_w * scale) / 2.0,
-        top: (h - block_h * scale) / 2.0,
-        scale,
+        // The corner goes where it puts the block's center on the canvas's.
+        matrix: [
+            cos * scale,
+            sin * scale,
+            (0.0 - sin) * scale,
+            cos * scale,
+            (w - (block_w * cos - block_h * sin) * scale) / 2.0,
+            (h - (block_w * sin + block_h * cos) * scale) / 2.0,
+        ],
         letters,
     }
 }
@@ -686,14 +702,14 @@ fn write(
         }
     }
     out.extend_from_slice(b"</defs>\n");
-    if let Some(text) = style.mask {
+    if let Some(mask) = style.mask {
         // Not a `<mask>`: that is defined per pixel, so viewers and
         // converters may rasterize the art inside it.
-        let m = place_mask(text, w, h);
+        let m = place_mask(mask, w, h);
+        let [a, b, c, d, e, f] = m.matrix;
         let _ = writeln!(
             out,
-            "<clipPath id=\"mask\" transform=\"translate({} {}) scale({})\">",
-            m.left, m.top, m.scale
+            "<clipPath id=\"mask\" transform=\"matrix({a} {b} {c} {d} {e} {f})\">"
         );
         for (x, y, d) in m.letters {
             let _ = writeln!(out, "<path transform=\"translate({x} {y})\" d=\"{d}\"/>");
@@ -814,7 +830,7 @@ mod tests {
     fn mask_draws_only_inside_the_text() {
         let mut out = Vec::new();
         let style = Style {
-            mask: Some("A B\nC"),
+            mask: Some(("A B\nC", 0.0)),
             ..style(ColorMode::True, DARK, 50)
         };
         ascii(
@@ -847,7 +863,7 @@ mod tests {
         let scale = 2.0 / height as f64;
         let left = (4.0 - 2500.0 * scale) / 2.0;
         let clip =
-            format!("<clipPath id=\"mask\" transform=\"translate({left} 0) scale({scale})\">");
+            format!("<clipPath id=\"mask\" transform=\"matrix({scale} 0 0 {scale} {left} 0)\">");
         assert!(s.contains(&clip), "{s}");
         let glyphs: Vec<&str> = s
             .lines()
@@ -868,6 +884,38 @@ mod tests {
                 path(650, next - c.0, b'C'),
             ]
         );
+    }
+
+    #[test]
+    fn mask_rotates_clockwise_to_fit() {
+        // One line of two letters: 2400 path units wide, `height` tall.
+        let ink = HEAVY_INK.iter().find(|g| g.0 == b'H').unwrap();
+        let height = (ink.2 - ink.1) as f64;
+        let (w, h) = (40.0, 30.0);
+        let corners = |degrees| {
+            let [a, b, c, d, e, f] = place_mask(("HH", degrees), 40, 30).matrix;
+            [(0.0, 0.0), (2400.0, 0.0), (2400.0, height), (0.0, height)]
+                .map(|(x, y)| (a * x + c * y + e, b * x + d * y + f))
+        };
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        for degrees in [0.0, 30.0, 45.0, 90.0, 135.5, 180.0, 270.0, -90.0, 400.0] {
+            let p = corners(degrees);
+            // The text's direction, clockwise from rightward (y is down).
+            let (dx, dy) = (p[1].0 - p[0].0, p[1].1 - p[0].1);
+            let turned = dy.atan2(dx).to_degrees() - degrees;
+            assert!(near(turned, (turned / 360.0).round() * 360.0), "{degrees}");
+            // Centered, inside the canvas, and touching two of its sides.
+            let min = |v: [f64; 4]| v.into_iter().fold(f64::MAX, f64::min);
+            let max = |v: [f64; 4]| v.into_iter().fold(f64::MIN, f64::max);
+            let (xs, ys) = (p.map(|p| p.0), p.map(|p| p.1));
+            assert!(near(min(xs) + max(xs), w), "{degrees}");
+            assert!(near(min(ys) + max(ys), h), "{degrees}");
+            assert!(min(xs) > -1e-6 && min(ys) > -1e-6, "{degrees}");
+            assert!(near(min(xs), 0.0) || near(min(ys), 0.0), "{degrees}");
+        }
+        // Quarter turns are exact.
+        let m = place_mask(("HH", 90.0), 40, 30).matrix;
+        assert_eq!((m[0], m[1], m[3]), (0.0, 30.0 / 2400.0, 0.0));
     }
 
     #[test]

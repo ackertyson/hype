@@ -153,7 +153,10 @@ fn svg_out(opts: &Opts, text: Option<(Vec<u8>, String)>) -> Vec<u8> {
         color: opts.color,
         backdrop: opts.backdrop,
         tint: opts.tint,
-        mask: opts.mask.as_deref(),
+        mask: opts
+            .mask
+            .as_deref()
+            .map(|text| (text, opts.mask_rotate.unwrap_or(0.0))),
         strong: opts.strong,
         pdf: opts.pdf,
         page: opts.print,
@@ -249,6 +252,8 @@ struct Opts {
     tint: u32,
     /// `--mask`: text the SVG is drawn only inside, lines as given.
     mask: Option<String>,
+    /// `--mask-rotate`: that text's rotation, degrees clockwise.
+    mask_rotate: Option<f64>,
     /// `--strong`: SVG ascii and text all in the heaviest weight.
     strong: bool,
 }
@@ -298,6 +303,7 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
         lang: None,
         tint: 0,
         mask: None,
+        mask_rotate: None,
         strong: false,
     };
     let (mut help, mut version) = (false, false);
@@ -399,6 +405,15 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
                 }
                 opts.mask = Some(val.to_string());
             }
+            "--mask-rotate" => {
+                let val = args.value("mask-rotate")?;
+                let degrees: f64 = parse_num(val, "mask-rotate")?;
+                // "nan" and "inf" parse.
+                if !degrees.is_finite() {
+                    return Err(format!("invalid number for --mask-rotate: '{val}'"));
+                }
+                opts.mask_rotate = Some(degrees);
+            }
             "-t" | "--threshold" => {
                 let val = args.value("threshold")?;
                 let n = parse_num::<u16>(val, "threshold")?;
@@ -457,6 +472,9 @@ fn parse_args(args: &[String], default_color: ColorMode) -> Result<Command, Stri
         return Err("--mask works with --svg or --pdf only".into());
     } else if let Some(c) = color {
         opts.color = c;
+    }
+    if opts.mask_rotate.is_some() && opts.mask.is_none() {
+        return Err("--mask-rotate works with --mask only".into());
     }
     if opts.print != (None, None) && !opts.pdf {
         return Err("--print-width and --print-height work with --pdf only".into());
@@ -649,6 +667,7 @@ $s  $b--print-height$0 $a<LEN>$0  PDF: page height $d(width or height alone keep
 $s  $b--lang$0 $a<LANG>$0         SVG text: CJK glyph data, $yja$0 or $yzh$0
 $s  $b--tint$0 [$a<N>$0]          SVG: tint behind glyphs $d(0-100, default: 50)$0
 $s  $b--mask$0 $a<TEXT>$0         SVG: show the image only inside TEXT
+$s  $b--mask-rotate$0 $a<DEG>$0   SVG: turn the mask clockwise $d(default: 0)$0
 $s  $b--strong$0              SVG ascii/text: heaviest weight only
   $b-l$0, $b--layer$0           Overlay further images, in order, on the first
   $b-h$0, $b--help$0, $bhelp$0      Show this help
@@ -692,6 +711,8 @@ $s    per cell unit, or the --print-width/--print-height page size. -w/-H
 $s    set the number of cells, not the page size.
 $s  - --mask TEXT: printable ASCII and newlines, no blank lines; scaled to
 $s    fit and centered. The area around the text is transparent.
+$s    --mask-rotate DEG: any number of degrees, negative for
+$s    counterclockwise; the turned text is what is scaled to fit.
   - Errors: one line \"hype: <message>\" on stderr, exit status 1, also for
     options with no effect (e.g. -t outside braille). If the
     reader closes the pipe early, hype stops without an error.
@@ -1140,6 +1161,26 @@ mod tests {
         expect_err(&["img.png", "--svg", "--mask", "A\n "], "empty line");
         expect_err(&["img.png", "--svg", "--mask", "café"], "not 'é'");
         expect_err(&["img.png", "--svg", "--mask", "a\tb"], "not '\\t'");
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn mask_rotate_is_degrees_for_mask() {
+        let rotate = |a: &[&str]| {
+            let a = [&["i.png", "--svg", "--mask", "Hi"], a].concat();
+            parse(&args(&a), ColorMode::True).unwrap().mask_rotate
+        };
+        assert_eq!(rotate(&[]), None);
+        assert_eq!(rotate(&["--mask-rotate", "90"]), Some(90.0));
+        assert_eq!(rotate(&["--mask-rotate", "-22.5"]), Some(-22.5));
+        assert_eq!(rotate(&["--mask-rotate=-90"]), Some(-90.0));
+        for bad in ["x", "nan", "inf", "90deg"] {
+            expect_err(
+                &["i.png", "--svg", "--mask", "Hi", "--mask-rotate", bad],
+                "invalid number for --mask-rotate",
+            );
+        }
+        expect_err(&["i.png", "--svg", "--mask-rotate", "90"], "--mask only");
     }
 
     #[test]

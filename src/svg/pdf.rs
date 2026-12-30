@@ -68,18 +68,20 @@ pub(super) fn write(
     let (sx, sy) = (Num(width / w as f64), Num(height / h as f64));
     let (width, height) = (Num(width), Num(height));
     let _ = writeln!(page, "{sx} 0 0 -{sy} 0 {height} cm");
-    if let Some(text) = style.mask {
+    if let Some(mask) = style.mask {
         // One path of every letter, clipping the rest of the page. Its matrix
         // is undone by the inverse: restoring the state would drop the clip.
-        let m = place_mask(text, w, h);
-        let scale = m.scale / 3.0;
-        let _ = writeln!(page, "{scale} 0 0 {scale} {} {} cm", m.left, m.top);
+        let m = place_mask(mask, w, h);
+        let [a, b, c, d, e, f] = m.matrix;
+        let [a, b, c, d] = [a, b, c, d].map(|v| v / 3.0);
+        let _ = writeln!(page, "{a} {b} {c} {d} {e} {f} cm");
         for (x, y, d) in m.letters {
             write_path(&mut page, d.as_bytes(), (x as i64, y as i64));
         }
-        let (left, top) = (-m.left / scale, -m.top / scale);
-        let scale = 1.0 / scale;
-        let _ = writeln!(page, "W n\n{scale} 0 0 {scale} {left} {top} cm");
+        let det = a * d - b * c;
+        let [a, b, c, d] = [d, -b, -c, a].map(|v| v / det + 0.0);
+        let (e, f) = (-(a * e + c * f), -(b * e + d * f));
+        let _ = writeln!(page, "W n\n{a} {b} {c} {d} {e} {f} cm");
     }
     let mut color = Colors(None);
     color.set(&mut page, paper);
@@ -528,7 +530,7 @@ mod tests {
     fn mask_clips_the_art_and_its_paper() {
         let style = Style {
             pdf: true,
-            mask: Some("AB"),
+            mask: Some(("AB", 30.0)),
             ..style(ColorMode::True, LIGHT, 0)
         };
         let mut out = Vec::new();
@@ -548,8 +550,11 @@ mod tests {
             s.split(' ').map(|v| v.parse().unwrap()).collect()
         };
         let (m, i) = (matrix(clip.lines().next().unwrap()), matrix(inverse));
-        assert!((m[0] * i[0] - 1.0).abs() < 1e-9 && (m[3] * i[3] - 1.0).abs() < 1e-9);
-        assert!((m[0] * i[4] + m[4]).abs() < 1e-9 && (m[3] * i[5] + m[5]).abs() < 1e-9);
+        for (x, y) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)] {
+            let (u, v) = (i[0] * x + i[2] * y + i[4], i[1] * x + i[3] * y + i[5]);
+            let (u, v) = (m[0] * u + m[2] * v + m[4], m[1] * u + m[3] * v + m[5]);
+            assert!((u - x).abs() < 1e-9 && (v - y).abs() < 1e-9, "{s}");
+        }
     }
 
     #[test]
